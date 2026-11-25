@@ -13,7 +13,9 @@
 #define LEDC_CHANNEL           0
 #define LEDC_RESOLUTION_BITS   8
 
-// LED polarity — swap these two if your LED is active-low (lights when LOW).
+// LED polarity. RGB LEDs are usually common-cathode (active-high, the default),
+// but a common-anode LED lights when the pin is LOW — swap these two macros for
+// that wiring. All three channels share this polarity.
 #define LED_ON  HIGH
 #define LED_OFF LOW
 
@@ -23,16 +25,19 @@ typedef enum {
     PAT_CHIRP
 } pattern_t;
 
-static uint8_t led_pin = 0;
+static uint8_t red_pin = 0;
+static uint8_t green_pin = 0;
+static uint8_t blue_pin = 0;
 static uint8_t buzzer_pin = 0;
 
 static bool alerting = false;
 static bool output_on = false;
+static bool battery_low = false;      // steady red while the battery is low
 
 static pattern_t pattern = PAT_SIREN;
 static bool siren_high = true;       // which tone of the two-tone siren
 static bool chirp_on = true;         // whether the chirp is in its "on" phase
-static bool led_on = false;
+static bool led_on = false;          // green blink phase (alarm + identify)
 static uint32_t last_tone_toggle_ms = 0;
 static uint32_t last_led_toggle_ms = 0;
 
@@ -42,6 +47,27 @@ static uint32_t last_blink_toggle_ms = 0;
 static bool blink_on = false;
 
 // --- output ---
+
+// Write the RGB channels (they all share the LED_ON/LED_OFF polarity above).
+static void set_rgb(bool red, bool green, bool blue) {
+    digitalWrite(red_pin,   red   ? LED_ON : LED_OFF);
+    digitalWrite(green_pin, green ? LED_ON : LED_OFF);
+    digitalWrite(blue_pin,  blue  ? LED_ON : LED_OFF);
+}
+
+// Decide the LED colour each loop. Green activity (alarm or identify blink)
+// takes priority over the steady low-battery red, which beats off.
+static void led_apply(void) {
+    if (alerting) {
+        set_rgb(false, led_on, false);      // alarm: green, blinking
+    } else if (blink_until_ms != 0) {
+        set_rgb(false, blink_on, false);    // identify: green, blinking
+    } else if (battery_low) {
+        set_rgb(true, false, false);        // battery low: steady red
+    } else {
+        set_rgb(false, false, false);
+    }
+}
 
 static void pattern_begin(pattern_t p) {
     pattern = p;
@@ -54,15 +80,14 @@ static void pattern_begin(pattern_t p) {
     last_tone_toggle_ms = millis();
     last_led_toggle_ms = millis();
 
-    digitalWrite(led_pin, LED_ON);
     ledcWriteTone(LEDC_CHANNEL, (p == PAT_CHIRP) ? SIREN_LOW_HZ : SIREN_HIGH_HZ);
 }
 
 static void alert_off(void) {
     output_on = false;
     alerting = false;
+    led_on = false;
     ledcWrite(LEDC_CHANNEL, 0);   // silence
-    digitalWrite(led_pin, LED_OFF);
 }
 
 static void alert_update(void) {
@@ -78,13 +103,13 @@ static void alert_update(void) {
                 chirp_on = false;
                 last_tone_toggle_ms = now;
                 ledcWrite(LEDC_CHANNEL, 0);
-                digitalWrite(led_pin, LED_OFF);
+                led_on = false;
             }
         } else if (now - last_tone_toggle_ms >= CHIRP_OFF_MS) {
             chirp_on = true;
             last_tone_toggle_ms = now;
             ledcWriteTone(LEDC_CHANNEL, SIREN_LOW_HZ);
-            digitalWrite(led_pin, LED_ON);
+            led_on = true;
         }
     } else {
         uint32_t half = (pattern == PAT_URGENT) ? URGENT_HALF_MS : SIREN_HALF_MS;
@@ -96,19 +121,22 @@ static void alert_update(void) {
         if (now - last_led_toggle_ms >= LED_BLINK_MS) {
             last_led_toggle_ms = now;
             led_on = !led_on;
-            digitalWrite(led_pin, led_on ? LED_ON : LED_OFF);
         }
     }
 }
 
 // --- public API ---
 
-void clip_alarm_begin(uint8_t led, uint8_t buzzer) {
-    led_pin = led;
+void clip_alarm_begin(uint8_t red, uint8_t green, uint8_t blue, uint8_t buzzer) {
+    red_pin = red;
+    green_pin = green;
+    blue_pin = blue;
     buzzer_pin = buzzer;
 
-    pinMode(led_pin, OUTPUT);
-    digitalWrite(led_pin, LED_OFF);
+    pinMode(red_pin, OUTPUT);
+    pinMode(green_pin, OUTPUT);
+    pinMode(blue_pin, OUTPUT);
+    set_rgb(false, false, false);
 
     ledcSetup(LEDC_CHANNEL, (double)SIREN_HIGH_HZ, LEDC_RESOLUTION_BITS);
     ledcAttachPin(buzzer_pin, LEDC_CHANNEL);
@@ -160,30 +188,34 @@ void clip_alarm_loop(void) {
             if (now - last_blink_toggle_ms >= LED_BLINK_MS) {
                 last_blink_toggle_ms = now;
                 blink_on = !blink_on;
-                digitalWrite(led_pin, blink_on ? LED_ON : LED_OFF);
             }
         } else {
             blink_until_ms = 0;
-            digitalWrite(led_pin, LED_OFF);
+            blink_on = false;
         }
     }
 
     alert_update();
+    led_apply();
 }
 
 void clip_alarm_self_test(void) {
-    // LED: three quick blinks.
+    // Green: three quick blinks (the alert/identify colour).
     for (int i = 0; i < 3; i++) {
-        digitalWrite(led_pin, LED_ON);
+        set_rgb(false, true, false);
         delay(150);
-        digitalWrite(led_pin, LED_OFF);
+        set_rgb(false, false, false);
         delay(150);
     }
+    // Red: one blink (the low-battery colour).
+    set_rgb(true, false, false);
+    delay(300);
+    set_rgb(false, false, false);
     // Buzzer: one short beep.
     ledcWriteTone(LEDC_CHANNEL, SIREN_HIGH_HZ);
     delay(300);
     ledcWrite(LEDC_CHANNEL, 0);
-    Serial.println("[clip] self-test done (LED 3x + buzzer 1x)");
+    Serial.println("[clip] self-test done (green 3x + red 1x + buzzer 1x)");
 }
 
 void clip_alarm_blink(uint8_t seconds) {
@@ -192,9 +224,12 @@ void clip_alarm_blink(uint8_t seconds) {
     }
     blink_until_ms = millis() + (uint32_t)seconds * 1000UL;
     blink_on = true;
-    digitalWrite(led_pin, LED_ON);
     last_blink_toggle_ms = millis();
     Serial.print("[clip] blink for ");
     Serial.print((int)seconds);
     Serial.println(" s");
+}
+
+void clip_alarm_set_battery_low(bool low) {
+    battery_low = low;
 }

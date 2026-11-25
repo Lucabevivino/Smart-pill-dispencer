@@ -696,7 +696,21 @@ static uint16_t read_battery_mv(void) {
     return (uint16_t)mv;
 }
 
+// Low-battery threshold for the clip's red LED (matches the hub's BATTERY_LOW_MV).
+#define CLIP_BATTERY_LOW_MV 3300
+
+bool clip_comms_battery_low(void) {
+    if (battery_pin == 0xFF) {
+        return false;   // sensing disabled (no battery attached)
+    }
+    uint16_t mv = read_battery_mv();
+    return mv != 0 && mv < CLIP_BATTERY_LOW_MV;
+}
+
 bool clip_comms_send_battery(void) {
+    if (battery_pin == 0xFF) {
+        return true;   // battery sensing disabled (not connected) — nothing to send
+    }
     if (!hub_found) {
         return false;
     }

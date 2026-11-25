@@ -112,11 +112,43 @@ both `raw0` and `delta`, the separation margin, and a recommended
 
 ## Reflective-IR bench
 
-The reflective-IR sensor (TCRT5000-style) is the **default** box sensor on the clip
-(`CLIP_SENSOR_IR_REFLECTIVE`). It has one ADC channel, not two, and its polarity is
-**inverted** vs the phototransistor bench: with the box **closed** a surface sits in
-front of the sensor and the IR bounces back → **high** reading; with the box **open**
-nothing reflects → **low** reading. So the decision is `open = raw < threshold`.
+The reflective-IR sensor is the **default** box sensor on the clip
+(`CLIP_SENSOR_TYPE = CLIP_SENSOR_IR_REFLECTIVE`), and the adopted build is the
+**handmade** pair — one IR emitter LED + one IR receiver (phototransistor or
+photodiode) + two resistors — wired so reflection drives the ADC pin up:
+
+```
+Emitter (always on) — R1 limits the emitter current:
+
+    VCC ── R1 ── IR emitter LED ── GND
+
+Receiver — phototransistor (common-collector / emitter-follower):
+
+    VCC ── phototransistor collector
+    phototransistor emitter ──┬── ADC (SENSOR_PIN)
+                              R2
+                              │
+                             GND
+
+Receiver — photodiode (reverse-biased), alternative if you have a photodiode:
+
+    VCC ── photodiode cathode
+    photodiode anode ──┬── ADC (SENSOR_PIN)
+                       R2
+                       │
+                      GND
+
+Typical values (3.3 V clip): R1 = 150–220 Ω, R2 = 10 kΩ (phototransistor) or
+100 kΩ (photodiode). Both are non-critical; 1/4 W (or 0805 SMD) is plenty.
+```
+
+With the box **closed** a surface sits in front of the sensor and the IR bounces
+back → **high** reading; with the box **open** nothing reflects → **low** reading.
+So the decision is `open = raw < threshold` (the inverse of the ambient-light
+phototransistor bench). This matches `CLIP_SENSOR_IR_VARIANT =
+CLIP_SENSOR_IR_HANDMADE` in `lib/clip_adherence/clip_adherence.cpp`. If your
+particular receiver wiring reads the opposite way round (open = high), flip that
+variant to `CLIP_SENSOR_IR_READYMADE` (or swap the comparison in the bench).
 
 Run it exactly like the photodiode bench:
 

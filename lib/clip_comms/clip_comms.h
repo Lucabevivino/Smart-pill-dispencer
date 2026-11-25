@@ -5,6 +5,19 @@
 #include <time.h>
 #include "protocol.h"
 
+// Clip operating mode (pick ONE):
+//   CLIP_MODE_REAL   production: real schedule + clock, deep sleep, hourly re-sync.
+//   CLIP_MODE_DEMO   fast demo: compressed timers, no sleep, synthetic intakes,
+//                    millis-based missed window (no WiFi/NTP needed).
+//   CLIP_MODE_TEST   full-feature test: the real deep-sleep + clock + schedule +
+//                    time-sync paths, but with shortened intervals so every
+//                    feature can be exercised and observed in minutes.
+#define CLIP_MODE_REAL  0
+#define CLIP_MODE_DEMO  1
+#define CLIP_MODE_TEST  2
+
+#define CLIP_MODE  CLIP_MODE_TEST
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -73,7 +86,11 @@ bool clip_comms_send_box_open(void);
 // that accumulates over deep sleep. The request is best-effort; the hub answers
 // with a reliable MSG_TIME_RESPONSE (see protocol.h).
 
+#if CLIP_MODE == CLIP_MODE_TEST
+#define CLIP_RESYNC_INTERVAL_SEC (30u)   // test: observe time re-sync quickly
+#else
 #define CLIP_RESYNC_INTERVAL_SEC (3600u) // design doc: hourly re-sync (dev: 30 s)
+#endif
 
 // Send MSG_TIME_REQUEST and wait up to `timeout_ms` for the hub's response. On
 // success the RTC is re-set and the last-sync epoch updated. Returns true if a
@@ -98,6 +115,11 @@ void clip_comms_set_battery(uint8_t pin, float divider);
 // current battery voltage in millivolts. Returns true if queued. The clip sends
 // this piggybacked on assignment and on each successful time re-sync.
 bool clip_comms_send_battery(void);
+
+// True if battery sensing is enabled and the current voltage is below the
+// low-battery threshold (drives the clip's red LED). False when sensing is
+// disabled (pin 0xFF) or the reading is healthy.
+bool clip_comms_battery_low(void);
 
 #ifdef __cplusplus
 }

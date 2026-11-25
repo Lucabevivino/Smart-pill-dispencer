@@ -27,15 +27,18 @@
 //                                  reading rises above the threshold:
 //                                  adc > CLIP_SENSOR_LIGHT_THRESHOLD.
 //
-//   CLIP_SENSOR_IR_REFLECTIVE    - reflective IR sensor (IR LED + IR photo-
-//                                  transistor, e.g. TCRT5000) on the sensor pin.
-//                                  With the box CLOSED a surface sits in front of
-//                                  the sensor and the IR bounces back; OPEN the
-//                                  box and nothing reflects, so the return signal
+//   CLIP_SENSOR_IR_REFLECTIVE    - reflective IR sensor on the sensor pin. The
+//                                  adopted build is a HANDMADE pair: one IR
+//                                  emitter LED + one IR receiver (phototransistor
+//                                  or photodiode) + two resistors. With the box
+//                                  CLOSED a surface sits in front of the sensor
+//                                  and the IR bounces back; OPEN the box and
+//                                  nothing reflects, so the return signal
 //                                  disappears. The "open" level is derived from a
 //                                  stored closed baseline (re-sampled on pairing),
-//                                  so it adapts to the box's surface/geometry:
-//                                  adc < baseline - CLIP_SENSOR_REFLECT_MARGIN.
+//                                  so it adapts to the box's surface/geometry —
+//                                  see CLIP_SENSOR_IR_VARIANT for the exact
+//                                  open/closed polarity.
 //
 // Both real backends are read with analogRead(), so the sensor pin must be an
 // ADC-capable GPIO (GPIO0..GPIO4 on the ESP32-C3; avoid GPIO2, a strapping pin).
@@ -45,6 +48,30 @@
 #define CLIP_SENSOR_IR_REFLECTIVE   2
 
 #define CLIP_SENSOR_TYPE            CLIP_SENSOR_IR_REFLECTIVE
+
+// IR reflective output polarity. The ADOPTED sensor is the handmade pair, so
+// CLIP_SENSOR_IR_HANDMADE is the default below; the readymade kit module is kept
+// as the inverse-polarity alternative. The two wiring styles read the ADC the
+// OPPOSITE way round, so if the box state comes out inverted on your exact
+// build, switch CLIP_SENSOR_IR_VARIANT (or set CLIP_SENSOR_DEBUG to 1 and watch
+// the raw value while you open/close the box).
+//
+//   CLIP_SENSOR_IR_HANDMADE   - HANDMADE sensor (adopted): one IR emitter LED +
+//                               series resistor (VCC -> R -> LED -> GND), one IR
+//                               receiver (phototransistor or photodiode) + pull
+//                               resistor, receiver read on the ADC pin. Wired so
+//                               reflection drives the pin up: CLOSED = HIGH,
+//                               OPEN = LOW (open = raw < baseline - MARGIN).
+//
+//   CLIP_SENSOR_IR_READYMADE  - classic kit module (TCRT5000-style board, LM393
+//                               + trimmer, using its AO pin). AO is the photo-
+//                               transistor collector pulled up to VCC, so
+//                               reflection pulls it LOW: CLOSED = LOW, OPEN = HIGH
+//                               (open = raw > baseline + MARGIN).
+#define CLIP_SENSOR_IR_HANDMADE     0
+#define CLIP_SENSOR_IR_READYMADE    1
+
+#define CLIP_SENSOR_IR_VARIANT      CLIP_SENSOR_IR_HANDMADE
 
 #define CLIP_SENSOR_SIM_OPEN        false   // true = box open, false = box closed
 
@@ -70,11 +97,27 @@
 #define CLIP_SENSOR_DEBUG           0
 
 // --- tuning ---
+#if CLIP_MODE == CLIP_MODE_DEMO
+// Demo: shrink every timer so the whole workflow runs in seconds instead of
+// minutes/hours. The demo cadence below arms a synthetic intake; the state
+// machine's normal transitions then handle taken / missed / box-left-open.
+#define INTAKE_WINDOW_SECONDS   20          // how long the user has to open the box
+#define BOX_OPEN_GRACE_MS       3000        // warn after 3 s left open
+#define CLIP_ESCALATE_AFTER_SEC 5           // escalate after 5 s unheeded
+#define CLIP_DEMO_INTAKE_INTERVAL_MS 5000   // re-arm the next intake 5 s after settling
+#elif CLIP_MODE == CLIP_MODE_TEST
+// Full-feature test: keep the real clock-driven logic, but shorten the long
+// waits so missed/escalate are observable in minutes instead of hours.
+#define INTAKE_WINDOW_SECONDS   120         // 2 min to take the pill
+#define BOX_OPEN_GRACE_MS       5000        // warn after 5 s left open
+#define CLIP_ESCALATE_AFTER_SEC 20          // escalate after 20 s unheeded
+#else
 #define INTAKE_WINDOW_MINUTES   30      // how long the user has to take the pill
 #define BOX_OPEN_GRACE_MS       15000   // wait before flagging a box left open
 #define CLIP_ESCALATE_AFTER_SEC 300     // 5 min (design doc) before escalating
 
 #define INTAKE_WINDOW_SECONDS   (INTAKE_WINDOW_MINUTES * 60)
+#endif
 
 // --- state ---
 typedef enum {
@@ -115,6 +158,7 @@ static uint32_t open_since_ms = 0;
 //     (consumed, missed, or currently being handled) — used to report MISSED
 //     for windows the clip slept straight through.
 //   - closed_baseline    : IR "closed" reading sampled at the last pairing.
+//   - baseline_valid     : 1 once closed_baseline holds a real sample.
 // ---------------------------------------------------------------------------
 #define ADHERENCE_RTC_MAGIC 0x41444852u   // "ADHR"
 
@@ -122,6 +166,7 @@ RTC_DATA_ATTR static struct {
     uint32_t magic;
     time_t   last_settled_epoch;
     uint16_t closed_baseline;
+    uint8_t  baseline_valid;   // 1 once a closed baseline has been sampled
     uint8_t  crc;
 } adherence_rtc = {0};
 
@@ -136,12 +181,14 @@ static uint8_t rtc_checksum(void) {
 }
 
 static void rtc_save(void) {
-    time_t   settled  = adherence_rtc.last_settled_epoch;
+    time_t   settled = adherence_rtc.last_settled_epoch;
     uint16_t baseline = adherence_rtc.closed_baseline;
+    uint8_t  valid    = adherence_rtc.baseline_valid;
     // Re-zero so padding bytes covered by the checksum are deterministic.
     memset(&adherence_rtc, 0, sizeof(adherence_rtc));
     adherence_rtc.last_settled_epoch = settled;
     adherence_rtc.closed_baseline    = baseline;
+    adherence_rtc.baseline_valid     = valid;
     adherence_rtc.magic = ADHERENCE_RTC_MAGIC;
     adherence_rtc.crc   = rtc_checksum();
 }
@@ -155,12 +202,25 @@ static bool sensor_raw_open(void) {
         return analogRead(sensor_pin) > CLIP_SENSOR_LIGHT_THRESHOLD;
     case CLIP_SENSOR_IR_REFLECTIVE: {
         int raw = analogRead(sensor_pin);
-        int threshold;
-        if (adherence_rtc.closed_baseline >= CLIP_SENSOR_REFLECT_MARGIN) {
-            // Open when the reading drops below the stored closed baseline.
-            threshold = (int)adherence_rtc.closed_baseline - CLIP_SENSOR_REFLECT_MARGIN;
-        } else {
-            threshold = CLIP_SENSOR_REFLECT_THRESHOLD;   // no baseline yet
+        int threshold = CLIP_SENSOR_REFLECT_THRESHOLD;   // fallback before a baseline
+
+        if (adherence_rtc.baseline_valid) {
+            int baseline = (int)adherence_rtc.closed_baseline;
+            if (CLIP_SENSOR_IR_VARIANT == CLIP_SENSOR_IR_READYMADE) {
+                // Ready-made module: reflection pulls AO LOW, so closed = LOW,
+                // open = HIGH. Open when the reading rises above the baseline.
+                threshold = baseline + CLIP_SENSOR_REFLECT_MARGIN;
+                return raw > threshold;
+            }
+            // Handmade emitter+receiver: closed = HIGH, open = LOW.
+            threshold = baseline - CLIP_SENSOR_REFLECT_MARGIN;
+            return raw < threshold;
+        }
+
+        // No baseline sampled yet — use the fixed threshold with the polarity
+        // of the selected variant.
+        if (CLIP_SENSOR_IR_VARIANT == CLIP_SENSOR_IR_READYMADE) {
+            return raw > threshold;
         }
         return raw < threshold;
     }
@@ -317,6 +377,7 @@ static void recalibrate_baseline(void) {
         delay(5);
     }
     adherence_rtc.closed_baseline = (uint16_t)(sum / 16);
+    adherence_rtc.baseline_valid  = 1;
     rtc_save();
     Serial.printf("[clip] IR closed baseline = %u\n", adherence_rtc.closed_baseline);
 }
@@ -376,6 +437,22 @@ void clip_adherence_on_assign(void) {
     recalibrate_baseline();
 }
 
+#if CLIP_MODE == CLIP_MODE_DEMO
+// Demo uses the millis-based arm time, so the missed window works even before the
+// hub has pushed a valid clock (e.g. no NTP yet). The real build keys off the
+// wall clock so the window stays correct across deep sleep.
+static bool intake_window_expired(uint32_t ms, time_t now_epoch) {
+    (void)now_epoch;
+    return (ms - intake_armed_ms) >= (uint32_t)INTAKE_WINDOW_SECONDS * 1000UL;
+}
+#else
+static bool intake_window_expired(uint32_t ms, time_t now_epoch) {
+    (void)ms;
+    return now_epoch != (time_t)-1 &&
+           now_epoch - handled_intake_epoch >= INTAKE_WINDOW_SECONDS;
+}
+#endif
+
 void clip_adherence_loop(void) {
 #if CLIP_SENSOR_DEBUG
     // Stream the raw ADC value unconditionally so the sensor can be tested and
@@ -404,7 +481,33 @@ void clip_adherence_loop(void) {
     if (!read_clock(&now, &now_epoch)) {
         now_epoch = (time_t)-1;   // RTC not set yet — can't evaluate windows
     }
+    uint32_t ms = millis();
 
+#if CLIP_MODE == CLIP_MODE_DEMO
+    // Demo: ignore the real weekly schedule/clock and instead arm a synthetic
+    // intake on a short cadence, re-arming a few seconds after each one settles.
+    // The state machine below is unchanged — only the trigger differs — so the
+    // taken / missed / box-left-open paths are the same ones a real intake uses.
+    (void)now;
+    time_t active_epoch = (time_t)-1;
+
+    static uint32_t demo_next_arm_ms = 0;
+    static int      demo_count       = 0;
+    bool intake_idle = (handled_intake_epoch == (time_t)-1) ||
+                       (intake_state != INTAKE_WAITING);
+    if (box_state == BOX_CLOSED && intake_idle) {
+        if (demo_next_arm_ms == 0 || (int32_t)(ms - demo_next_arm_ms) >= 0) {
+            demo_next_arm_ms = ms + CLIP_DEMO_INTAKE_INTERVAL_MS;
+            time_t demo_epoch = (now_epoch != (time_t)-1) ? now_epoch : (time_t)1;
+            arm_intake(demo_epoch, ms);
+            clip_alarm_start();
+            box_state = BOX_WAITING_FOR_OPENING;
+            demo_count++;
+            Serial.printf("[clip] DEMO intake #%d armed — open the box, or wait %ds to miss\n",
+                          demo_count, (int)INTAKE_WINDOW_SECONDS);
+        }
+    }
+#else
     // 1) Report any intake whose window the clip slept through, before arming
     //    the next one.
     if (now_epoch != (time_t)-1) {
@@ -414,9 +517,9 @@ void clip_adherence_loop(void) {
     time_t active_epoch = (now_epoch == (time_t)-1)
                               ? (time_t)-1
                               : find_active_intake(&now, now_epoch);
+#endif
 
     bool sensor_open = sensor_is_open();
-    uint32_t ms = millis();
 
     switch (box_state) {
     case BOX_CLOSED:
@@ -453,8 +556,7 @@ void clip_adherence_loop(void) {
             open_since_ms = ms;
             box_state = BOX_OPEN;
             Serial.println("[clip] pill taken");
-        } else if (now_epoch != (time_t)-1 &&
-                   now_epoch - handled_intake_epoch >= INTAKE_WINDOW_SECONDS) {
+        } else if (intake_window_expired(ms, now_epoch)) {
             // Window expired with no opening: missed intake.
             clip_comms_send_missed();
             intake_state = INTAKE_MISSED;
@@ -479,8 +581,7 @@ void clip_adherence_loop(void) {
             Serial.println("[clip] intake pending (box open)");
         } else if (handled_intake_epoch != (time_t)-1 &&
                    intake_state == INTAKE_WAITING &&
-                   now_epoch != (time_t)-1 &&
-                   now_epoch - handled_intake_epoch >= INTAKE_WINDOW_SECONDS) {
+                   intake_window_expired(ms, now_epoch)) {
             clip_comms_send_missed();
             intake_state = INTAKE_MISSED;
             Serial.println("[clip] intake missed (box left open)");
@@ -508,8 +609,7 @@ void clip_adherence_loop(void) {
             Serial.println("[clip] intake pending (box open)");
         } else if (handled_intake_epoch != (time_t)-1 &&
                    intake_state == INTAKE_WAITING &&
-                   now_epoch != (time_t)-1 &&
-                   now_epoch - handled_intake_epoch >= INTAKE_WINDOW_SECONDS) {
+                   intake_window_expired(ms, now_epoch)) {
             clip_comms_send_missed();
             intake_state = INTAKE_MISSED;
             Serial.println("[clip] intake missed (box left open)");

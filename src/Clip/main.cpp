@@ -7,17 +7,21 @@
 
 // ---------------------------------------------------------------------------
 // Alert hardware (TEMPORARY — set these to your actual wiring).
-//   LED    -> CLIP_ALARM_LED_PIN     (active-high by default; see clip_alarm.cpp)
-//   Buzzer -> CLIP_ALARM_BUZZER_PIN  (passive buzzer, driven by LEDC PWM)
+//   RGB LED -> CLIP_LED_RED/GREEN/BLUE_PIN (green = alarm + identify blink,
+//              red = battery low, blue unused; common-cathode by default — see
+//              LED_ON/LED_OFF in clip_alarm.cpp for a common-anode LED)
+//   Buzzer  -> CLIP_ALARM_BUZZER_PIN  (passive buzzer, driven by LEDC PWM)
 // ---------------------------------------------------------------------------
-#define CLIP_ALARM_LED_PIN     5
+#define CLIP_LED_RED_PIN       5
+#define CLIP_LED_GREEN_PIN     6
+#define CLIP_LED_BLUE_PIN      1
 #define CLIP_ALARM_BUZZER_PIN  7
 
 // Box sensor input. How it is read (and what "open" means) is selected by
 // CLIP_SENSOR_TYPE in clip_adherence.cpp:
 //   - phototransistor: ambient-light phototransistor — open when light is seen
-//   - IR reflective:   reflective IR sensor (TCRT5000-style) — open when nothing
-//                       reflects back
+//   - IR reflective:   handmade reflective IR pair (emitter + receiver) — open
+//                       when nothing reflects back
 // Both real backends use analogRead(), so this pin must be ADC-capable
 // (GPIO0..GPIO4 on the ESP32-C3; avoid GPIO2, a strapping pin). The simulated
 // backend ignores this pin entirely.
@@ -28,7 +32,9 @@
 // is the (battery / ADC) ratio used to scale the reading back up (2.0f = 1:1
 // divider). CLIP_BATTERY_PIN must be an ADC-capable GPIO (GPIO0..GPIO4; avoid
 // strapping pin GPIO2). Set it to 0xFF to disable battery sensing.
-#define CLIP_BATTERY_PIN      3     // ADC1_CH3
+// Battery not connected while bench/demo testing on USB power: 0xFF disables
+// sensing (the clip then sends no MSG_BATTERY). Set back to 3 when wired.
+#define CLIP_BATTERY_PIN      0xFF
 #define CLIP_BATTERY_DIVIDER  2.0f
 
 // ---------------------------------------------------------------------------
@@ -37,7 +43,11 @@
 // clip_comms.h), whichever is sooner. Keep it off while developing so the clip
 // stays awake and re-syncs in place (easier to observe on serial).
 // ---------------------------------------------------------------------------
-#define DEEP_SLEEP_ON 1
+#if CLIP_MODE == CLIP_MODE_DEMO
+#define DEEP_SLEEP_ON 0   // demo: stay awake so the whole workflow is observable
+#else
+#define DEEP_SLEEP_ON 1   // test + real: exercise the deep-sleep wake path
+#endif
 
 // Don't bother sleeping for less than this — the wake overhead isn't worth it.
 #define CLIP_MIN_SLEEP_SEC 1
@@ -53,14 +63,24 @@ static bool schedule_loaded = false;
 
 void setup() {
     Serial.begin(115200);
+#if CLIP_MODE == CLIP_MODE_DEMO
+    Serial.println("[clip] === DEMO MODE: compressed timing, deep sleep off, battery disabled ===");
+#elif CLIP_MODE == CLIP_MODE_TEST
+    Serial.println("[clip] === TEST MODE: full features (deep sleep + clock + time sync), shortened intervals ===");
+#endif
 
     // A timer wake is a full reboot, so setup() runs again. Remember why we woke
     // so we can skip the loud boot self-test on a quiet re-sync wake.
     esp_sleep_wakeup_cause_t wake = esp_sleep_get_wakeup_cause();
+#if CLIP_MODE == CLIP_MODE_TEST
+    Serial.printf("[clip] wake cause: %s\n",
+                  wake == ESP_SLEEP_WAKEUP_TIMER ? "timer (deep-sleep)" : "power-on/reset");
+#endif
 
     clip_comms_begin();                                  // ESP-NOW + restore persisted hub
     clip_comms_set_battery(CLIP_BATTERY_PIN, CLIP_BATTERY_DIVIDER);
-    clip_alarm_begin(CLIP_ALARM_LED_PIN, CLIP_ALARM_BUZZER_PIN);
+    clip_alarm_begin(CLIP_LED_RED_PIN, CLIP_LED_GREEN_PIN, CLIP_LED_BLUE_PIN,
+                     CLIP_ALARM_BUZZER_PIN);
 
     // Hardware self-test only on a cold boot — don't blink/beep the box on every
     // re-sync wake.
@@ -184,6 +204,15 @@ void loop() {
     }
 
     clip_adherence_loop();                               // box + intake state machines
+
+    // Poll the battery and drive the steady low-battery red LED. Cheap — returns
+    // immediately while battery sensing is disabled (CLIP_BATTERY_PIN == 0xFF).
+    static uint32_t last_battery_led_ms = 0;
+    if (millis() - last_battery_led_ms >= 5000) {
+        last_battery_led_ms = millis();
+        clip_alarm_set_battery_low(clip_comms_battery_low());
+    }
+
     clip_alarm_loop();                                   // drives the LED/buzzer pattern
 
     clip_maybe_resync();

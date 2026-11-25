@@ -1,6 +1,7 @@
 // ---------------------------------------------------------------------------
 // IR reflective box-sensor bench — standalone test firmware for the reflective
-// IR sensor (TCRT5000-style) used as the box open/closed sensor on the clip.
+// IR sensor used as the box open/closed sensor on the clip: the HANDMADE pair
+// (one IR emitter LED + series resistor, one IR receiver + pull resistor).
 //
 // Purpose: read one ADC pin at a high rate and stream the raw value plus rolling
 // stats, so the open-vs-closed separation can be measured and a reliable
@@ -13,10 +14,12 @@
 //   pio run -e bench-ir -t upload
 //   pio run -e bench-ir -t monitor
 //
-// Sensor polarity (reflective IR): with the box CLOSED a surface sits in front
-// of the sensor and the IR bounces back -> high ADC reading; with the box OPEN
-// nothing reflects -> low ADC reading. So `open = raw < threshold` (the inverse
-// of the ambient-light phototransistor bench).
+// Sensor polarity (handmade reflective IR, wired so reflection drives the pin
+// up): with the box CLOSED a surface sits in front of the sensor and the IR
+// bounces back -> high ADC reading; with the box OPEN nothing reflects -> low
+// ADC reading. So `open = raw < threshold` (the inverse of the ambient-light
+// phototransistor bench). If your receiver is wired the other way round (open =
+// high), flip the `open` comparison in loop() below.
 //
 // Serial output is one CSV line per sample:
 //   millis,raw,state,min,max,mean,cycles,threshold
@@ -34,7 +37,7 @@
 #include <string.h>
 
 // --- wiring / tuning ---
-#define SENSOR_PIN         0     // reflective IR sensor (TCRT5000-style), ADC1_CH0
+#define SENSOR_PIN         0     // IR receiver (handmade emitter+receiver pair), ADC1_CH0
 #define OPEN_THRESHOLD     1500  // initial threshold; adjust at runtime with "t=<n>"
 #define SAMPLE_INTERVAL_MS 100   // one sample every 100 ms
 #define WINDOW_SIZE        64    // rolling-stats window (samples)

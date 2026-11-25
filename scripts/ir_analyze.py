@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Summarise a reflective-IR bench log: open-vs-closed ADC separation.
 
-Reads one or more log files (enumerated .txt under test_logs/ir/). The sensor is
-inverted vs the phototransistor bench: CLOSED = surface reflects IR back = HIGH
-raw; OPEN = nothing reflects = LOW raw. For the OPEN and CLOSED states separately
+Reads one or more log files (enumerated .txt under test_logs/ir/). The handmade
+reflective-IR sensor (emitter + receiver) is inverted vs the phototransistor
+bench: CLOSED = surface reflects IR back = HIGH raw; OPEN = nothing reflects =
+LOW raw. For the OPEN and CLOSED states separately
 it reports the sample count, min, max, mean and standard deviation, then computes
 the separation margin (min_closed - max_open) and a recommended threshold at the
 midpoint of the gap — the value to put in CLIP_SENSOR_REFLECT_THRESHOLD.
