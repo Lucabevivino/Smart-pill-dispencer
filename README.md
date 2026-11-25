@@ -1,252 +1,408 @@
-# Smart Pill Dispenser
+# Smart Pill Dispenser (MedClip)
 
-A two-device ESP32 system that helps people take their medication on time. A central **Hub** keeps track of every pill box and its weekly schedule; a small **Clip** attached to each pill box lights up and sounds an alarm when it is time to take that pill, then reports back whether the dose was taken, missed, or the box was left open. The Hub keeps a persistent, server-ready log of every adherence event so a remote-collection client can be added on top.
+An IoT medication adherence system that combines ESP32 smart hardware, a unified Python server, a responsive web dashboard, and Google Cloud Firebase Firestore as the cloud source of truth.
 
-Built with [PlatformIO](https://platformio.org/) (Arduino framework). Devices talk over [ESP-NOW](https://docs.espressif.com/projects/esp-idf/en/latest/esp32/api-reference/network/esp_now.html) — no router or internet connection is required between them.
+---
 
-## Devices
+## System Overview
 
-| Device | Board | Role |
-| --- | --- | --- |
-| **Hub** | ESP32 (WROOM devkit, `esp32dev`) | Main controller. Drives a 16×2 HD44780 LCD + three-button menu, runs WiFi + NTP, discovers clips, assigns each pill a weekly schedule and the current time, and logs adherence + battery. |
-| **Clip** | ESP32-C3 (DFRobot Beetle) | Companion device per pill box. Registers with the hub, blinks on demand, sounds the intake alarm from its assigned schedule, and reports adherence + battery via a reflective-IR box sensor. |
+```
+                      +-----------------------------+
+                      |   ESP32 Clip (on pill box)  |
+                      |  - IR sensor detects opens  |
+                      |  - Buzzer / LED alerts      |
+                      +--------------+--------------+
+                                     | ESP-NOW (No router needed)
+                                     v
+                      +-----------------------------+
+                      |   ESP32 Hub (controller)    |
+                      |  - 16x2 LCD + Button menu   |
+                      |  - NTP time sync & storage  |
+                      +--------------+--------------+
+                                     | Wi-Fi HTTP POST (/log_pill or /api/clip-events)
+                                     v
++-------------------------------------------------------------------------+
+|                  Unified Server (web/server/server.py)                  |
+|  - REST API (:8000) for hardware & simulated telemetry                  |
+|  - Static host serving Web Frontend (:8000) with zero CORS issues       |
++--------------------+--------------------------------+-------------------+
+                     |                                |
+                     v                                v
+       +----------------------------+   +----------------------------+
+       |   Cloud Firebase Firestore |   |   MedClip Web Frontend     |
+       |  - pill_logs (telemetry)   |   |   (Dashboard, Calendar,    |
+       |  - medicines & intakes     |   |    Pill Setup, Pair Clips) |
+       +----------------------------+   +----------------------------+
+```
 
-## Features
+---
 
-- **Pill management on the Hub** — list, add, refill and remove pills (up to 4 clips, nickname ≤ 5 chars) with counts (`taken` / `total` / `remaining`).
-- **Weekly schedules** — each pill has a per-weekday schedule with up to `MAX_INTAKES_PER_DAY` intake times.
-- **Automatic clip discovery** — the Hub beacons every 250 ms; clips scan all WiFi channels and register via HELLO.
-- **Time sync** — the Hub distributes NTP time to clips (on assignment and hourly re-sync) so they alarm at the right local time even after deep sleep.
-- **Reliable delivery** — scheduled/alarm messages carry a `seq` byte and are retransmitted with backoff until ACKed. The Hub persists its outbound queue and adherence log to NVS; the Clip keeps its queue in RTC memory (both survive reboot / deep sleep, and both are checksum-validated on restore).
-- **Adherence state machine** — each intake opens a 30-minute window: the clip prompts (two-tone siren), escalates after 5 minutes of no response, and reports `TAKEN` / `MISSED` / `BOX_OPEN` to the Hub. Skipped windows (while asleep) are caught up and reported `MISSED`.
-- **Close-box reminder** — a gentle chirp when the box is left open outside a dose window.
-- **IR baseline auto-calibration** — the "closed" reading is re-sampled at every pairing, so the open/closed threshold adapts to each box's surface (fixed threshold only as a fallback).
-- **Battery reporting** — clips measure their battery through a resistor divider and report millivolts at every sync; the Hub shows a low-battery warning.
-- **Deep sleep** — clips sleep between events and wake for the next intake or re-sync.
-
-## Getting started
+## Quick Start: Running the Whole Program
 
 ### 1. Prerequisites
+- **Python 3.9+**
+- Install dependencies:
+  ```bash
+  pip install firebase-admin requests
+  ```
+- *(Optional, for hardware)* [PlatformIO](https://platformio.org/) to build and flash ESP32 firmware.
 
-- [PlatformIO](https://docs.platformio.org/en/latest/core/installation/index.html) (CLI or the VS Code / PlatformIO IDE extension).
-- An ESP32 devkit for the Hub and an ESP32-C3 (e.g. DFRobot Beetle) for each Clip.
+### 2. Firebase Credentials Setup
+Place your Firebase Admin SDK service account `.json` key inside `flask_backend/` (or repository root):
+```plaintext
+flask_backend/
+└── smart-pill-dispenser-*-firebase-adminsdk-*.json
+```
+> **Security Notice:** All `*.json` key files are strictly ignored by `.gitignore` and must **never** be committed to GitHub.
 
-### 2. Configure WiFi credentials
+### 3. Start the Unified Server (Frontend + Cloud Backend)
 
-The Hub needs WiFi for NTP. Create `include/wifi_config.h` (this file is gitignored, so it won't be committed):
+The server serves both the Web UI and the REST API on **port 8000**:
 
+**On Windows (PowerShell):**
+```powershell
+cd web\server
+.\run_dev.ps1
+```
+*(Or manually: `python server.py --seed`)*
+
+**On macOS / Linux (Bash):**
+```bash
+cd web/server
+./run_dev.sh
+```
+
+### 4. Open the Web Application
+Navigate to **`http://localhost:8000`** in any web browser and log in:
+- **Email:** `patient@medclip.local`
+- **Password:** `medclip123`
+
+---
+
+## Part 1: Using Sample Data (Testing Without Hardware)
+
+You do **not** need physical ESP32 boards to test the full system, evaluate adherence stats, or populate sample data for the frontend.
+
+### A. Automatic Initial Seed
+Starting the server with `--seed` automatically configures:
+- Default test user (`patient@medclip.local`)
+- One paired clip (**Clip 1** / `A1F3B2`)
+- One scheduled medication (**Metformin 500 mg**, scheduled daily at `08:00` and `20:00`).
+
+### B. Simulating Clip Events (`simulate_clip.py`)
+Leave the server running in Terminal 1, open a **second terminal**, and simulate events:
+
+```bash
+cd web/server
+
+# 1. Announce a new clip online (appears immediately in Setup tab)
+python simulate_clip.py on F00D01 --name "Clip 2"
+
+# 2. Simulate taking a pill right now (triggers opened state on slot 1)
+python simulate_clip.py taken A1F3B2
+
+# 3. Simulate dose taken at a specific scheduled time (e.g., 20:00 on-time intake)
+python simulate_clip.py taken A1F3B2 --at 2026-11-20T20:00:00
+
+# 4. Simulate closing the pill box after taking
+python simulate_clip.py close A1F3B2 --slot 1
+
+# 5. Simulate hardware event without auth headers (tests unauthenticated ESP flow)
+python simulate_clip.py taken A1F3B2 --no-key
+
+# 6. Test the direct hardware /log_pill endpoint
+python simulate_clip.py taken ESP_001 --slot 1 --endpoint log_pill
+```
+
+### C. Batch Sample Ingestion (`flask_backend/test_api.py`)
+To populate Firestore with realistic multi-slot events:
+```bash
+python flask_backend/test_api.py
+```
+This sends 3 realistic events (Slot 1 opened, Slot 1 closed, Slot 2 opened) directly to `http://127.0.0.1:5000/log_pill` or port `8000`.
+
+### D. Verify Results in the Web UI
+- **Dashboard:** Watch the on-time percentage ring, streak counter, and activity feed update instantly.
+- **Calendar:** View doses marked on-time or late, or manually check/uncheck doses.
+- **Medicines:** Check inventory counters auto-decrementing as doses are taken.
+- **Firestore Console:** Review raw telemetry entries under the `pill_logs` collection.
+
+---
+
+## Part 2: Using the Physical Hardware (ESP32 Hub & Clip)
+
+Follow this step-by-step guide to configure, calibrate, flash, and run the physical ESP32 Hub and Clip hardware alongside the unified backend and web application.
+
+---
+
+### 1. Hardware Overview & Wiring
+
+| Device | Microcontroller | Primary Sensors & Actuators | Power |
+| :--- | :--- | :--- | :--- |
+| **Hub** | ESP32 WROOM DevKit | 16×2 HD44780 LCD (4-bit), 3 navigation buttons (UP/DOWN/SELECT) | 5V USB-C / Micro-USB |
+| **Clip** | ESP32-C3 (DFRobot Beetle) | Reflective IR box sensor (`GPIO 0`), Buzzer (`GPIO 7`), Alert LED (`GPIO 5`), Battery sense (`GPIO 3`) | 3.7V LiPo or USB-C |
+
+#### Hub Pin Connections (ESP32 WROOM):
+- **16×2 Parallel LCD (HD44780 4-bit mode):**
+  - `LCD_RS` = **GPIO 23**
+  - `LCD_EN` = **GPIO 22**
+  - `LCD_D4` = **GPIO 21**
+  - `LCD_D5` = **GPIO 19**
+  - `LCD_D6` = **GPIO 18**
+  - `LCD_D7` = **GPIO 4**
+  - > [!IMPORTANT]
+    > **LCD Contrast Potentiometer:** LCD Pin 3 ($V_0$) must connect to the wiper of a **10 kΩ potentiometer** (wired between VDD and GND). If the backlight turns on but no text appears (or only solid white/blue blocks appear), **turn the potentiometer screw** until the characters become crisp and visible.
+- **Navigation Buttons (Active-Low with internal pull-up):**
+  - `UP` = **GPIO 13** (Wire button between GPIO 13 and GND)
+  - `DOWN` = **GPIO 14** (Wire button between GPIO 14 and GND)
+  - `SELECT` = **GPIO 12** (Wire button between GPIO 12 and GND)
+
+#### Clip Pin Connections (ESP32-C3):
+- **Box Sensor (ADC-capable):** `GPIO 0` (TCRT5000 IR sensor or photoresistor signal pin)
+- **Alert LED:** `GPIO 5` (Active-high via 220–330 Ω resistor)
+- **Passive Buzzer:** `GPIO 7` (Driven via ESP32 LEDC PWM timer)
+- **Battery Voltage Sense:** `GPIO 3` (ADC1_CH3 via a 2:1 100 kΩ/100 kΩ resistor divider, or set to `0xFF` to disable)
+
+---
+
+### 2. Hardware Pre-Flight Configuration Checklist
+
+Before compiling or flashing the firmware, check and customize these 5 files:
+
+#### A. Configure Wi-Fi Credentials (`include/wifi_config.h`)
+This file is **gitignored** so personal network passwords are never leaked. Create `include/wifi_config.h`:
 ```cpp
 #ifndef WIFI_CONFIG_H
 #define WIFI_CONFIG_H
 
-#define WIFI_SSID          "your-ssid"
-#define WIFI_PASSWORD      "your-password"
+// MUST be a 2.4 GHz Wi-Fi network (ESP32 cannot connect to 5 GHz)
+#define WIFI_SSID     "Your-Actual-WiFi-SSID"
+#define WIFI_PASSWORD "Your-Actual-WiFi-Password"
 
-#endif // WIFI_CONFIG_H
+#endif
 ```
 
-### 3. Build & flash
+#### B. Configure Server IP Address (`flaskServerURL`)
+The ESP32 cannot reach `localhost` or `127.0.0.1`. It needs the local IPv4 address of the laptop running `web/server/server.py`:
+1. Open PowerShell / Terminal on the laptop and run:
+   - **Windows:** `ipconfig` (Look for `IPv4 Address` under your active Wi-Fi adapter, e.g., `192.168.1.50`)
+   - **macOS / Linux:** `ifconfig` or `ip a`
+2. Point the server URL to your laptop's IP on port **8000**:
+   ```cpp
+   const char* serverURL = "http://192.168.1.50:8000/log_pill";
+   ```
+3. > [!WARNING]
+   > **Windows Firewall:** Ensure your Windows network profile is set to **Private** and Windows Defender Firewall permits incoming connections on port `8000` (or `5000`), otherwise the ESP32 connection will time out.
 
-```sh
-pio run -e esp32-wroom-devkitm-1 -t upload    # Hub
-pio run -e esp32-c3-devkitm-1  -t upload      # Clip
+#### C. Set Local Timezone ([src/Hub/main.cpp](file:///C:/Users/shash/Smart-pill-dispencer/src/Hub/main.cpp#L9-L11))
+By default, the Hub is set to Central European Time (CET/CEST UTC+1/+2). Adjust to match your local timezone:
+```cpp
+#define TZ_GMT_OFFSET_SEC  3600    // GMT offset in seconds (e.g. UTC+1 = 3600, UTC-5 = -18000)
+#define TZ_DST_OFFSET_SEC  3600    // Daylight saving offset (3600 if active, 0 if not used)
 ```
 
-The two sensor benches are standalone firmwares (no project libs), used to calibrate
-the box-sensor thresholds — see [Sensor calibration](#sensor-calibration):
+#### D. Select Sensor Type & Margin ([lib/clip_adherence/clip_adherence.cpp](file:///C:/Users/shash/Smart-pill-dispencer/lib/clip_adherence/clip_adherence.cpp#L12-L40))
+Verify `CLIP_SENSOR_TYPE` matches your physical clip sensor:
+```cpp
+// Choose your active hardware backend:
+#define CLIP_SENSOR_TYPE  CLIP_SENSOR_IR_REFLECTIVE   // For TCRT5000 IR reflective module (default)
+// #define CLIP_SENSOR_TYPE  CLIP_SENSOR_PHOTOTRANSISTOR // For photoresistor / ambient light sensor
 
-```sh
-pio run -e bench-ir -t upload          # reflective-IR bench (open = low reading)
-pio run -e bench-photodiode -t upload  # phototransistor bench (open = high reading)
+// For IR reflective, "open" means reading drops by this margin below the closed baseline:
+#define CLIP_SENSOR_REFLECT_MARGIN  500
 ```
+> [!TIP]
+> **Live ADC Calibration:** Set `#define CLIP_SENSOR_DEBUG 1` in `clip_adherence.cpp` to stream live ADC readings over the Serial monitor (115200 baud) when opening/closing the box.
 
-Serial runs at 115200 baud on every environment:
+#### E. Bench Testing Flags ([src/Clip/main.cpp](file:///C:/Users/shash/Smart-pill-dispencer/src/Clip/main.cpp#L25-L35))
+While prototyping on a breadboard over USB:
+1. **Disable Deep Sleep for USB Debugging:**
+   ```cpp
+   #define DEEP_SLEEP_ON 0   // Set to 0 while testing on breadboard / USB serial
+   ```
+   *Why?* When `DEEP_SLEEP_ON 1` is active, the ESP32-C3 enters sleep between events, which disconnects the native USB CDC serial port. Setting it to `0` keeps the board awake with continuous serial logging. Switch back to `1` when deploying on battery.
+2. **Disable Battery Sensing if Unwired:**
+   ```cpp
+   #define CLIP_BATTERY_PIN 0xFF  // Disables floating ADC battery alerts if no divider is wired
+   ```
 
-```sh
+---
+
+### 3. Flash the Firmware (PlatformIO)
+
+Connect each board via USB to your computer and run:
+
+```bash
+# 1. Flash the ESP32 Hub (Controller + LCD)
+pio run -e esp32-wroom-devkitm-1 -t upload
+
+# 2. Flash the ESP32-C3 Clip (Pill Box Sensor)
+pio run -e esp32-c3-devkitm-1 -t upload
+
+# 3. Monitor live serial logs (115200 baud)
 pio run -e esp32-wroom-devkitm-1 -t monitor
-pio run -e esp32-c3-devkitm-1  -t monitor
+# or Clip serial:
+pio run -e esp32-c3-devkitm-1 -t monitor
 ```
 
-## Wiring
+---
 
-### Hub — 16×2 HD44780 LCD (4-bit mode)
+### 4. Forwarding Hardware Events to Cloud Firestore
 
-| LCD pin | Signal | Connect to |
-| --- | --- | --- |
-| 1 | VSS | GND |
-| 2 | VDD | +3.3 V (or +5 V — level-shift RS/E/D4–D7 if 5 V) |
-| 3 | Vo | Wiper of a 10 kΩ contrast pot (VDD ↔ GND) |
-| 4 | RS | `LCD_RS` = GPIO 23 |
-| 5 | RW | GND |
-| 6 | E | `LCD_EN` = GPIO 22 |
-| 11 | D4 | `LCD_D4` = GPIO 21 |
-| 12 | D5 | `LCD_D5` = GPIO 19 |
-| 13 | D6 | `LCD_D6` = GPIO 18 |
-| 14 | D7 | `LCD_D7` = GPIO 4 |
-| 15 | A | VDD through a resistor (backlight anode) |
-| 16 | K | GND (backlight cathode) |
+In [src/Hub/main.cpp](file:///C:/Users/shash/Smart-pill-dispencer/src/Hub/main.cpp#L410-L460), the function `handle_hub_events()` catches adherence events received from clips over ESP-NOW (`MSG_TAKEN`, `MSG_MISSED`, `MSG_BOX_OPEN`).
 
-Navigation buttons (active-low, button → GND with internal pull-up):
+To forward these events directly to the Flask backend and Cloud Firestore, implement an HTTP POST call:
 
-| Button | Pin | Function |
-| --- | --- | --- |
-| UP | GPIO 13 | Previous view / go back (also cancels an in-progress "Add a pill") |
-| DOWN | GPIO 14 | Next view |
-| SELECT | GPIO 12 | Confirm / enter |
+```cpp
+#include <WiFi.h>
+#include <HTTPClient.h>
 
-### Clip — LED, buzzer, box sensor, battery
+// Direct hardware endpoint (zero-config, no auth required):
+const char* flaskServerURL = "http://192.168.1.50:8000/log_pill";
 
-| Signal | Pin (default) | Notes |
-| --- | --- | --- |
-| LED | `CLIP_ALARM_LED_PIN` = GPIO 5 | Active-high |
-| Buzzer | `CLIP_ALARM_BUZZER_PIN` = GPIO 7 | Passive buzzer, LEDC PWM (two-tone siren 950/650 Hz) |
-| Box sensor | `CLIP_ADHERENCE_SENSOR_PIN` = GPIO 0 | Must be ADC-capable (GPIO 0–4 on ESP32-C3; avoid GPIO 2, a strapping pin) |
-| Battery sense | `CLIP_BATTERY_PIN` = GPIO 3 | ADC input from a resistor divider (see below) |
+void sendPillEvent(const char* deviceId, int slotId, const char* state, const char* timestamp) {
+  if (WiFi.status() != WL_CONNECTED) {
+    Serial.println("[HTTP] Wi-Fi not connected, cannot send pill event");
+    return;
+  }
+  HTTPClient http;
+  http.begin(flaskServerURL);
+  http.addHeader("Content-Type", "application/json");
 
-The battery is a single-cell LiPo (~3.0–4.2 V), above the ESP32-C3's ~3.3 V ADC
-input, so it is divided down first. `CLIP_BATTERY_DIVIDER` is the **(battery / ADC)**
-ratio of that divider (default `2.0f` for a 1:1 divider); the clip multiplies the raw
-reading back up before reporting millivolts. Set `CLIP_BATTERY_PIN` to `0xFF` to
-disable battery sensing (reports 0 mV).
+  String json = "{\"device_id\":\"" + String(deviceId) + 
+                "\",\"slot_id\":" + String(slotId) + 
+                ",\"clip_state\":\"" + String(state) + 
+                "\",\"sensor_timestamp\":\"" + String(timestamp) + "\"}";
 
-## Configuration
-
-All key settings are `#define`s at the top of the two entry points or in the listed
-headers:
-
-| Setting | Location | Default | Meaning |
-| --- | --- | --- | --- |
-| `WIFI_SSID` / `WIFI_PASSWORD` | `include/wifi_config.h` | — | Hub WiFi for NTP |
-| `TZ_GMT_OFFSET_SEC` / `TZ_DST_OFFSET_SEC` | `src/Hub/main.cpp` | `3600` / `3600` | Local timezone offset (UTC+1 / DST) |
-| `BATTERY_LOW_MV` | `src/Hub/main.cpp` | `3300` | Below this the Hub shows a low-battery warning |
-| `CLIP_ALARM_LED_PIN` / `CLIP_ALARM_BUZZER_PIN` | `src/Clip/main.cpp` | 5 / 7 | Clip alert output |
-| `CLIP_ADHERENCE_SENSOR_PIN` | `src/Clip/main.cpp` | 0 | Box-sensor input |
-| `CLIP_BATTERY_PIN` / `CLIP_BATTERY_DIVIDER` | `src/Clip/main.cpp` | 3 / `2.0f` | Battery ADC pin + divider ratio |
-| `DEEP_SLEEP_ON` | `src/Clip/main.cpp` | `1` | Enable deep sleep between events |
-| `CLIP_SENSOR_TYPE` | `lib/clip_adherence/clip_adherence.cpp` | `CLIP_SENSOR_IR_REFLECTIVE` | Sensor backend (see below) |
-| `CLIP_SENSOR_REFLECT_MARGIN` | `lib/clip_adherence/clip_adherence.cpp` | `500` | Open = reading drops this far below the stored closed baseline |
-| `CLIP_SENSOR_REFLECT_THRESHOLD` | `lib/clip_adherence/clip_adherence.cpp` | `1500` | Fallback open threshold until a baseline is sampled |
-| `CLIP_SENSOR_LIGHT_THRESHOLD` | `lib/clip_adherence/clip_adherence.cpp` | `1500` | Phototransistor open threshold |
-| `INTAKE_WINDOW_MINUTES` | `lib/clip_adherence/clip_adherence.cpp` | `30` | How long the user has to take the pill |
-| `BOX_OPEN_GRACE_MS` | `lib/clip_adherence/clip_adherence.cpp` | `15000` | Box-open grace before flagging left-open |
-| `CLIP_ESCALATE_AFTER_SEC` | `lib/clip_adherence/clip_adherence.cpp` | `300` | 5 min before escalating the alarm |
-| `CLIP_RESYNC_INTERVAL_SEC` | `lib/clip_comms/clip_comms.h` | `3600` | RTC re-anchor interval (1 h) |
-
-### Box sensor types
-
-`CLIP_SENSOR_TYPE` in `lib/clip_adherence/clip_adherence.cpp` selects how "box open"
-is detected:
-
-- `CLIP_SENSOR_IR_REFLECTIVE` — reflective IR sensor (IR LED + IR phototransistor,
-  e.g. TCRT5000) on the sensor pin. **Open** = nothing reflects back, so the reading
-  drops below `baseline - CLIP_SENSOR_REFLECT_MARGIN`. This is the default; the
-  baseline is re-sampled on every pairing.
-- `CLIP_SENSOR_PHOTOTRANSISTOR` — open = ambient light above `CLIP_SENSOR_LIGHT_THRESHOLD`
-  (a photoresistor/LDR works the same way).
-- `CLIP_SENSOR_SIMULATED` — no GPIO; the box state is forced so each path can be tested
-  without hardware.
-
-Set `CLIP_SENSOR_DEBUG` to `1` to stream the raw ADC value (and the resulting open
-state) over serial for calibration — works without a hub or schedule.
-
-## How it works (workflow)
-
-1. **Hub boot** — joins WiFi, fetches NTP time, restores its clip registry, pill list,
-   reliable outbound queue and adherence log from NVS, then starts beacons every
-   `HUB_BEACON_INTERVAL_MS` (250 ms) on the WiFi channel.
-2. **Clip boot / discovery** — the clip brings up ESP-NOW and scans every channel
-   (`CLIP_SCAN_DWELL_MS` = 600 ms each) for the hub's beacon. On a deep-sleep wake it
-   restores the remembered hub from RTC memory and skips the scan.
-3. **Registration (HELLO)** — the clip sends HELLO; the hub registers it (max 4) and
-   ACKs with its node id.
-4. **Pairing / assignment** — from the Hub menu ("Add a pill"), the user picks a free
-   clip (it blinks to identify itself), names the pill, sets contents and a weekly
-   schedule. The hub then sends `MSG_ASSIGN` (node id + schedule + current time)
-   reliably. On receiving it, the clip sets its RTC, stores the schedule, re-samples
-   the IR "closed" baseline, and reports its battery.
-5. **Scheduling + deep sleep** — the clip computes the next intake and next hourly
-   re-sync, then sleeps until the sooner of the two (gated by `DEEP_SLEEP_ON`).
-6. **Intake** — at a scheduled time the clip wakes and sounds the two-tone siren. When
-   the box is opened (IR reading drops below baseline), the clip marks the dose
-   `TAKEN` and reports it. If the box stays closed past the 30-minute window it
-   reports `MISSED`; after 5 minutes it escalates to a faster, more urgent siren. If
-   the box is left open, it chirps a close-box reminder and, after the grace period,
-   reports `BOX_OPEN`.
-7. **Adherence to the Hub** — the Hub applies each event to the pill's counters,
-   ACKs it, and appends `(node_id, type, seq, timestamp)` to a persistent, bounded
-   ring log (survives reboot; de-duplicated by `seq`). The accessors
-   `hub_comms_adherence_count()` / `hub_comms_adherence_get()` / `hub_comms_adherence_clear()`
-   expose this log for tomorrow's remote-server client.
-8. **Re-sync + battery** — every `CLIP_RESYNC_INTERVAL_SEC` (1 h) the clip re-anchors
-   its clock from the hub and piggybacks a battery reading; the Hub stores
-   `last_battery_mv` per node and warns below `BATTERY_LOW_MV`.
-9. **Recovery** — a clip that reboots cold (RTC wiped) re-HELLOs and the hub re-sends
-   its schedule; a clip that lost its hub re-scans; a hub reboot restores state from
-   NVS without double-counting adherence.
-
-ESP-NOW receive callbacks run in the ESP-NOW task and only push frames into ring
-buffers (`lib/comms_ring`) or set small flags; the main loop drains them, keeping all
-shared state on a single thread. Sends, Serial and LCD are only done from the main loop.
-
-## Sensor calibration
-
-The reflective-IR (and phototransistor) thresholds are placeholders until you measure
-your own sensor. There is a bench firmware for each backend that streams the raw ADC
-value plus rolling stats without needing a hub or schedule:
-
-1. Flash the bench matching your sensor:
-   - `pio run -e bench-ir -t upload` — reflective IR (open = **low** reading).
-   - `pio run -e bench-photodiode -t upload` — phototransistor (open = **high** reading).
-2. Point the sensor at a **closed** box and note the reading, then at an **open** box.
-   The Python tools in `scripts/` (`ir_run.py` / `ir_logger.py` / `ir_analyze.py` and
-   the `photodiode_*` equivalents) log and analyze these runs; see `test_logs/README.md`
-   for the format and the `min_closed - max_open` separation the analyzer reports.
-3. Set the threshold in `lib/clip_adherence/clip_adherence.cpp`:
-   - IR reflective: the firmware derives the open threshold from the stored baseline,
-     so calibrating mostly confirms `CLIP_SENSOR_REFLECT_MARGIN` is comfortably inside
-     the closed↔open gap; `CLIP_SENSOR_REFLECT_THRESHOLD` remains the fallback.
-   - Phototransistor: set `CLIP_SENSOR_LIGHT_THRESHOLD` between the closed and open
-     readings.
-
-## Directory structure
-
-```
-src/Hub/main.cpp          Hub firmware (LCD + button menu, pill list, NVS persistence)
-src/Clip/main.cpp         Clip firmware (comms ↔ alarm wiring, battery, deep sleep + re-sync)
-src/BenchIR/              Standalone reflective-IR box-sensor bench firmware
-src/BenchPhotodiode/      Standalone phototransistor box-sensor bench firmware
-lib/view_management/      Menu/view library (Menu struct, create_view())
-lib/node_management/      Clip registry (MAC + discovered/assigned flags, max 4, NVS)
-lib/protocol/             Shared Hub↔Clip wire types (schedule, time, messages, battery)
-lib/comms_ring/           SPSC ring buffer for inbound ESP-NOW frames
-lib/reliable_tx/          Reliable outbound delivery (queue + retransmit until ACK, CRC)
-lib/hub_comms/            Hub-side ESP-NOW + WiFi/NTP + adherence log + battery
-lib/clip_comms/           Clip-side ESP-NOW (scan, HELLO/register, ASSIGN, battery, RTC)
-lib/clip_alarm/           Clip alert output (LED + LEDC two-tone buzzer, 3 patterns)
-lib/clip_adherence/       Clip adherence brain (box + intake state machines, IR baseline)
-scripts/                  Python bench tooling (run/logger/analyze per backend)
-test_logs/                Human-collected bench logs, one subdir per sensor
-docs/                     Reference papers (PDFs) and architecture diagrams (Fig2–Fig6)
-arduino_uno_photodiode_bench/  Self-contained Arduino Uno copy of the photodiode bench
+  int httpCode = http.POST(json);
+  Serial.printf("[HTTP] Logged event to backend, code: %d\n", httpCode);
+  http.end();
+}
 ```
 
-## Known limitations
+Call `sendPillEvent()` in `handle_hub_events()` under `case MSG_TAKEN:` and `case MSG_BOX_OPEN:`:
+```cpp
+case MSG_TAKEN:
+    pill = find_pill_by_node(node_id);
+    if (pill != NULL) {
+        // ... update local pill counts ...
+        pill_list_save();
+    }
+    // Forward to Cloud Firestore via Flask backend
+    sendPillEvent("ESP_001", node_id, "opened", "2026-11-20T15:30:00");
+    break;
+```
 
-- **No encryption / pairing / auth** — `encrypt = false`; any ESP-NOW peer on the
-  channel can register as a clip. BEACON and HELLO are version-checked
-  (`PROTOCOL_VERSION`) and reliable messages are length-checked, but there is no
-  cryptographic authentication.
-- **DST-correct scheduling** — the clip has no timezone; the hub sends timezone-adjusted
-  local time and the clip treats days as fixed 24 h. Fine for a fixed-offset demo
-  (CET), but it will drift around DST transitions.
-- **Box-sensor thresholds** — the reflective-IR baseline is auto-calibrated per pairing,
-  but the fixed fallback thresholds are still uncalibrated placeholders until you run
-  the bench (see [Sensor calibration](#sensor-calibration)).
-- **Battery** — the divider ratio is a build-time constant; there is no per-board
-  calibration of the ADC reference, so reported millivolts are approximate.
+---
 
-## References
+### 5. Full End-to-End Execution Guide (Hardware + Cloud)
 
-Design notes and the underlying papers live in `docs/`, including the architecture
-diagrams (`Fig2_system_overview`, `Fig3_hub_architecture`, `Fig4_node_architecture`,
-`Fig5_node_statechart`, `Fig6_opening_detection`).
+Follow this sequence to run the complete hardware-to-cloud system:
+
+1. **Start the Laptop Backend:**
+   ```powershell
+   cd web\server
+   .\run_dev.ps1
+   ```
+   Note your laptop's local IP address (e.g., `192.168.1.50`).
+2. **Power on the Hub:**
+   - The 16×2 LCD displays `Connecting WiFi` and `Please wait`.
+   - Once connected, it syncs NTP time and starts broadcasting ESP-NOW beacons.
+3. **Power on the Clip:**
+   - The Clip performs an alarm self-test (chirp + LED flash).
+   - The Clip scans Wi-Fi channels, discovers the Hub, and sends a `HELLO` registration.
+4. **Pair the Clip to Medication:**
+   - Open **`http://localhost:8000`** in your browser.
+   - Go to the **Setup** tab: the new clip appears in the list.
+   - Enter medication details (e.g., *Metformin 500mg*), choose scheduled intake times (e.g. `08:00`, `20:00`), and click **Pair Clip**.
+5. **Simulate or Trigger an Intake:**
+   - At the scheduled dose time, the Clip emits an audible alarm and flashes its LED.
+   - Open the pill box lid:
+     - The IR reflective sensor detects the lid opening (`baseline - 500`).
+     - The Clip stops the alarm and transmits `MSG_TAKEN` to the Hub via ESP-NOW.
+     - The Hub displays `Box open! Clip #1` on the LCD and fires an HTTP POST to `http://192.168.1.50:8000/log_pill`.
+     - The Flask backend saves the event to Cloud Firestore (`pill_logs` collection) and decrements remaining medication inventory.
+     - The Web Dashboard and Calendar update immediately with on-time adherence stats!
+
+---
+
+### 6. Hardware Troubleshooting Matrix
+
+| Problem | Cause | Quick Fix |
+| :--- | :--- | :--- |
+| **LCD displays blank blue screen or solid white blocks** | Contrast potentiometer not calibrated | Turn the screw on the 10 kΩ potentiometer wired to LCD Pin 3 ($V_0$) until letters appear. |
+| **Hub hangs on `Connecting WiFi`** | Wrong credentials or 5 GHz band | Verify `include/wifi_config.h`. Ensure your router broadcasts a 2.4 GHz network (ESP32 cannot connect to 5 GHz). |
+| **HTTP POST returns `-1` / connection refused / timed out** | Incorrect IP or Firewall blocked | Run `ipconfig` to re-check your laptop's IP address. In Windows Firewall settings, allow incoming traffic on port `8000`. |
+| **Clip disconnects from USB Serial every 30 seconds** | ESP32 deep sleep enabled | Set `#define DEEP_SLEEP_ON 0` in `src/Clip/main.cpp` while debugging on USB. |
+| **Clip triggers false `TAKEN` when box is still closed** | IR margin too sensitive | Run `pio run -e bench-ir -t upload` to inspect raw ADC. Increase `CLIP_SENSOR_REFLECT_MARGIN` (e.g., from `500` to `700`) in `lib/clip_adherence/clip_adherence.cpp`. |
+| **False low-battery alert on Hub LCD** | Unwired ADC pin floating | Set `#define CLIP_BATTERY_PIN 0xFF` in `src/Clip/main.cpp` if no battery divider is wired on the breadboard. |
+
+---
+
+## Sensor Calibration Bench
+
+To calibrate custom IR reflective or phototransistor sensors before deployment:
+
+```bash
+# Flash reflective-IR calibration bench
+pio run -e bench-ir -t upload
+
+# Flash phototransistor calibration bench
+pio run -e bench-photodiode -t upload
+```
+
+Point the sensor at a closed box, note the baseline reading, then open the box. Set thresholds in `lib/clip_adherence/clip_adherence.cpp`:
+- `CLIP_SENSOR_REFLECT_MARGIN`: drop below baseline required to trigger "opened" (default: `500`).
+- `CLIP_SENSOR_REFLECT_THRESHOLD`: fallback threshold (default: `1500`).
+
+---
+
+## Repository Directory Map
+
+```
+Smart-pill-dispencer/
+├── web/
+│   ├── frontend/             # MedClip HTML/CSS/JavaScript Web Application
+│   │   ├── index.html        # Single-page UI (Dashboard, Calendar, Setup, Login)
+│   │   ├── styles.css        # Clean responsive styles
+│   │   └── app.js            # Client state, API sync, and event handlers
+│   ├── server/               # Unified Server (Static host + Cloud Firestore backend)
+│   │   ├── server.py         # REST API & Firestore connection logic
+│   │   ├── run_dev.ps1       # Windows PowerShell one-click launcher
+│   │   ├── run_dev.sh        # Linux / macOS launcher
+│   │   └── simulate_clip.py  # Comprehensive test utility for simulated events
+│   └── README.md             # Detailed web app and API reference
+├── flask_backend/            # Standalone lightweight Flask logging backend
+│   ├── server.py             # Flask server writing directly to Firestore
+│   ├── test_api.py           # Sample data generator (3 realistic dummy events)
+│   └── README.md             # Flask endpoint and payload documentation
+├── src/
+│   ├── Hub/main.cpp          # ESP32 Hub controller firmware (LCD, menu, Wi-Fi/NTP)
+│   ├── Clip/main.cpp         # ESP32-C3 Clip companion firmware (sensor, buzzer, deep sleep)
+│   ├── BenchIR/              # Standalone reflective IR calibration firmware
+│   └── BenchPhotodiode/      # Standalone photodiode calibration firmware
+├── lib/                      # Core embedded C++ libraries (clip_adherence, hub_comms, protocol)
+├── include/                  # Header configs (wifi_config.h, etc.)
+└── platformio.ini            # PlatformIO build environments and board configurations
+```
+
+---
+
+## Cloud Firestore Data Schema (`pill_logs`)
+
+All hardware and simulated events write to the **`pill_logs`** collection in Cloud Firestore:
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `device_id` | `string` | Hardware ID or clip MAC (e.g., `"ESP_001"`, `"A1F3B2"`) |
+| `slot_id` | `number` \| `null` | Compartment / slot index (`1`, `2`, ...) |
+| `clip_state` | `string` | Sensor state: `"opened"` or `"closed"` |
+| `sensor_timestamp` | `string` | Hardware-recorded ISO timestamp (`"2026-11-20T15:30:00"`) |
+| `server_timestamp` | `timestamp` | Firestore server-side timestamp (`firestore.SERVER_TIMESTAMP`) |
+| `med_id` | `number` \| `null` | Associated medicine ID if paired |
+| `result` | `string` \| `null` | Outcome: `"recorded"`, `"no_scheduled_dose"`, `"not_paired"` |
+
+---
+
+## License & Credits
+Developed as part of the Smart Pill Dispenser (MedClip) IoT Project.
