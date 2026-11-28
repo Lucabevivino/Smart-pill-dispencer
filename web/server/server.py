@@ -349,6 +349,42 @@ def match_dose(med, when):
     return best[0] if best else None
 
 
+def match_missed_dose(med, when):
+    """Find the most recent scheduled dose that has already elapsed without a
+    'taken' record — the dose a clip would report as missed."""
+    times = med.get("times") or []
+    if isinstance(times, str):
+        times = json.loads(times)
+    days = med.get("days") or []
+    if isinstance(days, str):
+        days = json.loads(days)
+    start_str = med.get("start_date")
+    start = date.fromisoformat(start_str) if start_str else when.date()
+
+    taken = {
+        d.to_dict().get("scheduled")
+        for d in db.collection("intakes").where("med_id", "==", med["id"]).stream()
+        if d.to_dict().get("taken_at")
+    }
+
+    best = None
+    for offset in (0, -1):
+        day = when.date() + timedelta(days=offset)
+        if day < start or (day.isoweekday() % 7) not in days:
+            continue
+        for t in times:
+            sched = datetime.combine(day, datetime.strptime(t, "%H:%M").time())
+            diff = (when - sched).total_seconds() / 60
+            if diff <= 0:                       # only doses already in the past
+                continue
+            key = f"{day.isoformat()}T{t}"
+            if key in taken:
+                continue
+            if best is None or diff < best[1]:  # most recent elapsed dose
+                best = (key, diff)
+    return best[0] if best else None
+
+
 # ----------------------------------------------------------------- HTTP handler
 class Handler(SimpleHTTPRequestHandler):
     server_version = "MedClipHub/2.0-Firestore"
@@ -454,6 +490,8 @@ class Handler(SimpleHTTPRequestHandler):
                 first = "clip-events"
             if first == "clips" and len(parts) > 1 and parts[1] == "announce":
                 first, parts = "clips-announce", parts[1:]
+            if first == "hub" and len(parts) > 1 and parts[1] == "medicines":
+                first, parts = "hub-medicines", parts[1:]
             handler = {
                 ("GET", "status"): self.r_status,
                 ("POST", "login"): self.r_login,
@@ -468,6 +506,7 @@ class Handler(SimpleHTTPRequestHandler):
                 ("POST", "intakes"): self.r_mark_intake,
                 ("POST", "clip-events"): self.r_clip_event,
                 ("POST", "log_pill"): self.r_log_pill,
+                ("POST", "hub-medicines"): self.r_hub_create_med,
             }.get((method, first))
             if not handler:
                 raise ApiError(404, "unknown endpoint")
@@ -658,6 +697,7 @@ class Handler(SimpleHTTPRequestHandler):
             "medId": r.get("med_id"),
             "scheduled": r.get("scheduled"),
             "takenAt": r.get("taken_at"),
+            "missedAt": r.get("missed_at"),
             "source": r.get("source")
         } for r in rows]
 
@@ -707,6 +747,33 @@ class Handler(SimpleHTTPRequestHandler):
         return 200, {"ok": True}
 
     # ---- endpoints for the central hub & hardware
+    def r_hub_create_med(self, _parts, _q):
+        """Hub adds a pill: create (or refresh) the matching server medicine.
+        Mirrors r_create_med but authenticates with the hub key, so the manual
+        'Add a pill' flow on the hub produces a medicine the dashboard can show."""
+        self.require_hub()
+        m = clean_medicine(self.body())
+        m["start_date"] = date.today().isoformat()
+        # Deliberately leave created_at unset: the frontend hides any dose
+        # scheduled before createdAt (a "not paired yet" guard), which would
+        # otherwise swallow past doses that the demo relies on to show "missed".
+        with DB_LOCK:
+            existing = list(db.collection("medicines").where("clip_id", "==", m["clip_id"]).limit(1).stream())
+            if existing:
+                d = existing[0].to_dict()
+                new_id = d.get("id")
+                m["id"] = new_id
+                db.collection("medicines").document(str(new_id)).set(m)
+            else:
+                # The hub is authoritative about which clips it has paired: it
+                # introduces the clip here (register_clip below) rather than
+                # requiring a separate /api/clips/announce first.
+                new_id = next_medicine_id()
+                m["id"] = new_id
+                db.collection("medicines").document(str(new_id)).set(m)
+            register_clip(m["clip_id"], None)
+        return 201, {"ok": True, "clip_id": m["clip_id"], "medicine_id": new_id}
+
     def r_announce(self, _parts, _q):
         """The hub reports clips that are switched on and connected."""
         self.require_hub()
@@ -814,19 +881,32 @@ class Handler(SimpleHTTPRequestHandler):
             if "id" not in med:
                 med["id"] = int(med_docs[0].id) if med_docs[0].id.isdigit() else med_docs[0].id
 
-            scheduled = match_dose(med, when)
+            # "missed" matches the most recent elapsed (untaken) dose and records
+            # it without consuming stock; anything else matches a dose to take.
+            missed = str(clip_state).lower() == "missed"
+            scheduled = match_missed_dose(med, when) if missed else match_dose(med, when)
             if scheduled:
-                db.collection("intakes").document(f"{med['id']}_{scheduled}").set({
-                    "med_id": med["id"],
-                    "scheduled": scheduled,
-                    "taken_at": sensor_timestamp,
-                    "source": "clip"
-                })
-                current_stock = med.get("stock", 0)
-                db.collection("medicines").document(str(med["id"])).update({
-                    "stock": max(current_stock - 1, 0)
-                })
-                result = "recorded"
+                if missed:
+                    db.collection("intakes").document(f"{med['id']}_{scheduled}").set({
+                        "med_id": med["id"],
+                        "scheduled": scheduled,
+                        "taken_at": None,
+                        "missed_at": sensor_timestamp,
+                        "source": "clip"
+                    })
+                    result = "missed"
+                else:
+                    db.collection("intakes").document(f"{med['id']}_{scheduled}").set({
+                        "med_id": med["id"],
+                        "scheduled": scheduled,
+                        "taken_at": sensor_timestamp,
+                        "source": "clip"
+                    })
+                    current_stock = med.get("stock", 0)
+                    db.collection("medicines").document(str(med["id"])).update({
+                        "stock": max(current_stock - 1, 0)
+                    })
+                    result = "recorded"
             else:
                 result = "no_scheduled_dose"
 
@@ -906,7 +986,7 @@ def seed():
                 "side_effects": [],
                 "prescriber": "",
                 "notes": "",
-                "created_at": now_local().isoformat()
+                "created_at": now_local().replace(hour=0, minute=0, second=0).isoformat()
             })
     print(f"Added one example: {name} (id A1F3B2) paired with Metformin 500 mg, 08:00 and 20:00 in Firestore.")
 

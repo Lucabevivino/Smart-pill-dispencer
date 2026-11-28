@@ -339,6 +339,12 @@ bool hub_comms_begin(const char* ssid, const char* password,
     while (WiFi.status() != WL_CONNECTED && millis() - start < wifi_timeout_ms) {
         delay(250);
     }
+    // Disable modem power-save. With WIFI_PS_MIN_MODEM the radio dozes between
+    // packets and can miss TCP response frames (HTTPClient then reports a
+    // "read Timeout"), especially on soft-APs like macOS Internet Sharing that
+    // don't buffer frames for a sleeping client. UDP (NTP) survives because it's
+    // one quick exchange, but HTTP over TCP does not.
+    WiFi.setSleep(false);
 
     // 2) NTP. SNTP keeps syncing in the background after this; the wait below is
     //    just a head start so assignment has a valid clock as early as possible.

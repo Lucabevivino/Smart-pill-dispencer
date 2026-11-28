@@ -203,7 +203,7 @@ async function loadData() {
   state.status = status; state.clips = clips;
   const earliest = state.meds.reduce((a, m) => Math.min(a, +parseKey(m.startDate)), +startOfDay(state.now));
   const list = await Api.intakes(new Date(earliest), state.now);
-  state.intakes = new Map(list.map(i => [`${i.medId}|${i.scheduled}`, { takenAt: i.takenAt ? new Date(i.takenAt) : null, source: i.source }]));
+  state.intakes = new Map(list.map(i => [`${i.medId}|${i.scheduled}`, { takenAt: i.takenAt ? new Date(i.takenAt) : null, missedAt: i.missedAt ? new Date(i.missedAt) : null, source: i.source }]));
   state.lastSync = new Date();
 }
 
@@ -219,10 +219,12 @@ function dosesOn(day) {
       const k = `${m.id}|${key(d)}T${t}`;
       const rec = state.intakes.get(k);
       const takenAt = rec ? rec.takenAt : null;
+      const missedAt = rec ? rec.missedAt : null;
       const byYou = !!rec && rec.source === 'manual';
       const mins = (state.now - sched) / 60000;
       let status;
       if (takenAt) status = (takenAt - sched) / 60000 <= HUB_CONFIG.onTimeWindowMin ? 'on_time' : 'late';
+      else if (missedAt) status = 'missed';
       else if (mins < 0) status = 'upcoming';
       else if (mins < HUB_CONFIG.missedAfterMin) status = 'due';
       else status = 'missed';
