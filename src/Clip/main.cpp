@@ -17,14 +17,10 @@
 #define CLIP_LED_BLUE_PIN      1
 #define CLIP_ALARM_BUZZER_PIN  7
 
-// Box sensor input. How it is read (and what "open" means) is selected by
-// CLIP_SENSOR_TYPE in clip_adherence.cpp:
-//   - phototransistor: ambient-light phototransistor — open when light is seen
-//   - IR reflective:   handmade reflective IR pair (emitter + receiver) — open
-//                       when nothing reflects back
-// Both real backends use analogRead(), so this pin must be ADC-capable
-// (GPIO0..GPIO4 on the ESP32-C3; avoid GPIO2, a strapping pin). The simulated
-// backend ignores this pin entirely.
+// Box sensor input: a handmade reflective-IR pair (emitter + receiver). With the
+// box closed the IR reflects back (HIGH); open and nothing reflects (LOW) — see
+// clip_adherence.cpp for the open/closed decision. The pin must be ADC-capable
+// (GPIO0..GPIO4 on the ESP32-C3; avoid GPIO2, a strapping pin).
 #define CLIP_ADHERENCE_SENSOR_PIN 0
 
 // Battery voltage sense. A single-cell LiPo (3.0-4.2 V) exceeds the ESP32-C3's
@@ -40,14 +36,20 @@
 // ---------------------------------------------------------------------------
 // Deep sleep. When enabled the clip sleeps between events and wakes for the next
 // scheduled intake or the next re-sync (CLIP_RESYNC_INTERVAL_SEC, defined in
-// clip_comms.h), whichever is sooner. Keep it off while developing so the clip
-// stays awake and re-syncs in place (easier to observe on serial).
+// clip_comms.h), whichever is sooner. Enabled in every mode — the demo cycle
+// ends in deep sleep and the timer wake is part of what the joint demo traces.
 // ---------------------------------------------------------------------------
-#if CLIP_MODE == CLIP_MODE_DEMO
-#define DEEP_SLEEP_ON 0   // demo: stay awake so the whole workflow is observable
-#else
-#define DEEP_SLEEP_ON 1   // test + real: exercise the deep-sleep wake path
-#endif
+#define DEEP_SLEEP_ON 1
+
+// Wake from deep sleep when the box is opened (sensor pin goes LOW). Currently
+// DISABLED: with the handmade reflective-IR receiver the closed-state pin voltage
+// does not reliably stay above the RTC GPIO's LOW threshold once the ADC is
+// powered down in deep sleep, so the LOW wake fires spuriously and the clip
+// reboot-loops (re-HELLO + paired bip/blink every ~2.3 s). Box-open-out-of-window
+// is still caught on the next timer wake by the adherence loop. Re-enable only
+// after the sensor is confirmed to hold a solid digital HIGH in deep sleep
+// (smaller pulldown / brighter emitter / dedicated pull-up).
+#define CLIP_WAKE_ON_BOX_OPEN 0
 
 // Don't bother sleeping for less than this — the wake overhead isn't worth it.
 #define CLIP_MIN_SLEEP_SEC 1
@@ -63,18 +65,22 @@ static bool schedule_loaded = false;
 
 void setup() {
     Serial.begin(115200);
-#if CLIP_MODE == CLIP_MODE_DEMO
-    Serial.println("[clip] === DEMO MODE: compressed timing, deep sleep off, battery disabled ===");
+#if CLIP_MODE == CLIP_MODE_REAL
+    Serial.println("[clip] === REAL MODE: production schedule + clock + deep sleep ===");
 #elif CLIP_MODE == CLIP_MODE_TEST
     Serial.println("[clip] === TEST MODE: full features (deep sleep + clock + time sync), shortened intervals ===");
+#elif CLIP_MODE == CLIP_MODE_DEMO
+    Serial.println("[clip] === DEMO MODE: real schedule + clock + deep sleep, compressed timers ===");
 #endif
 
     // A timer wake is a full reboot, so setup() runs again. Remember why we woke
     // so we can skip the loud boot self-test on a quiet re-sync wake.
     esp_sleep_wakeup_cause_t wake = esp_sleep_get_wakeup_cause();
-#if CLIP_MODE == CLIP_MODE_TEST
-    Serial.printf("[clip] wake cause: %s\n",
-                  wake == ESP_SLEEP_WAKEUP_TIMER ? "timer (deep-sleep)" : "power-on/reset");
+#if CLIP_MODE != CLIP_MODE_REAL
+    const char* wake_cause = wake == ESP_SLEEP_WAKEUP_TIMER ? "timer (deep-sleep)"
+                           : wake == ESP_SLEEP_WAKEUP_GPIO  ? "gpio (box opened)"
+                           :                                 "power-on/reset";
+    Serial.printf("[clip] wake cause: %s\n", wake_cause);
 #endif
 
     clip_comms_begin();                                  // ESP-NOW + restore persisted hub
@@ -82,9 +88,9 @@ void setup() {
     clip_alarm_begin(CLIP_LED_RED_PIN, CLIP_LED_GREEN_PIN, CLIP_LED_BLUE_PIN,
                      CLIP_ALARM_BUZZER_PIN);
 
-    // Hardware self-test only on a cold boot — don't blink/beep the box on every
-    // re-sync wake.
-    if (wake != ESP_SLEEP_WAKEUP_TIMER) {
+    // Hardware self-test only on a cold boot — don't blink/beep the box on a
+    // quiet re-sync wake or a box-open (gpio) wake.
+    if (wake != ESP_SLEEP_WAKEUP_TIMER && wake != ESP_SLEEP_WAKEUP_GPIO) {
         clip_alarm_self_test();
     }
 
@@ -95,7 +101,9 @@ void setup() {
     // hub from pruning us as stale. If that remembered hub no longer answers, drop
     // it so the loop() re-scan can find the real one (it may have changed channel).
     if (clip_comms_find_hub(30000) && !clip_comms_is_registered()) {
-        if (!clip_comms_register(30000)) {
+        if (clip_comms_register(30000)) {
+            clip_alarm_paired();   // confirm pairing: green blink + beep
+        } else {
             clip_comms_forget_hub();
         }
     }
@@ -132,7 +140,9 @@ static void clip_maybe_rediscover(void) {
     }
     last_scan_ms = millis();
     if (clip_comms_find_hub(30000) && !clip_comms_is_registered()) {
-        clip_comms_register(30000);
+        if (clip_comms_register(30000)) {
+            clip_alarm_paired();   // confirm pairing: green blink + beep
+        }
     }
 }
 
@@ -173,6 +183,18 @@ static void clip_maybe_sleep(void) {
 
     Serial.printf("[clip] sleeping %llu s (wake at %lld)\n",
                   (unsigned long long)secs, (long long)wake_at);
+#if CLIP_MODE == CLIP_MODE_DEMO
+    Serial.println("[clip] DEMO: deep sleep");
+#endif
+    Serial.flush();   // let the sleep marker reach the serial monitor first
+
+    // Optionally wake if the box is opened while asleep (sensor pin LOW = open).
+    // See CLIP_WAKE_ON_BOX_OPEN above for why this is off by default.
+#if CLIP_WAKE_ON_BOX_OPEN
+    esp_deep_sleep_enable_gpio_wakeup(1ULL << CLIP_ADHERENCE_SENSOR_PIN,
+                                      ESP_GPIO_WAKEUP_GPIO_LOW);
+#endif
+
     esp_sleep_enable_timer_wakeup(secs * 1000000ULL);
     esp_deep_sleep_start();
 #endif
@@ -186,8 +208,11 @@ void loop() {
     // boot (a deep-sleep wake restores it from RTC without a new ASSIGN).
     if (clip_comms_take_schedule_changed()) {
         if (clip_comms_is_assigned()) {
-            clip_adherence_set_schedule(clip_comms_schedule());
-            clip_adherence_on_assign();   // new pairing: reset settled epoch + IR baseline
+            if (clip_adherence_set_schedule(clip_comms_schedule())) {
+                // A genuinely new/changed schedule (not a re-ASSIGN of the same
+                // one): reset the settled-epoch marker + IR baseline.
+                clip_adherence_on_assign();
+            }
         } else {
             clip_adherence_set_schedule(NULL);
         }

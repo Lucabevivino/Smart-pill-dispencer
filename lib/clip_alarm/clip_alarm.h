@@ -51,6 +51,10 @@ void clip_alarm_loop(void);
 // once. Blocking, so call it from setup() only.
 void clip_alarm_self_test(void);
 
+// Short "paired with hub" confirmation: two green blinks + one beep. Blocking,
+// so call it once at pairing (not from a tight loop).
+void clip_alarm_paired(void);
+
 // Flash the LED green for `seconds` seconds (hub's "identify" / MSG_BLINK).
 // Non-blocking; driven from clip_alarm_loop().
 void clip_alarm_blink(uint8_t seconds);

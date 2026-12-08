@@ -158,7 +158,7 @@ Follow this step-by-step guide to configure, calibrate, flash, and run the physi
   - `SELECT` = **GPIO 12** (Wire button between GPIO 12 and GND)
 
 #### Clip Pin Connections (ESP32-C3):
-- **Box Sensor (ADC-capable):** `GPIO 0` (TCRT5000 IR sensor or photoresistor signal pin)
+- **Box Sensor (ADC-capable):** `GPIO 0` (handmade reflective-IR pair — one IR emitter LED + one IR receiver — signal pin)
 - **Alert LED:** `GPIO 5` (Active-high via 220–330 Ω resistor)
 - **Passive Buzzer:** `GPIO 7` (Driven via ESP32 LEDC PWM timer)
 - **Battery Voltage Sense:** `GPIO 3` (ADC1_CH3 via a 2:1 100 kΩ/100 kΩ resistor divider, or set to `0xFF` to disable)
@@ -182,17 +182,20 @@ This file is **gitignored** so personal network passwords are never leaked. Crea
 #endif
 ```
 
-#### B. Configure Server IP Address (`flaskServerURL`)
+#### B. Configure the Server Address (`HUB_SERVER_URL`)
 The ESP32 cannot reach `localhost` or `127.0.0.1`. It needs the local IPv4 address of the laptop running `web/server/server.py`:
 1. Open PowerShell / Terminal on the laptop and run:
    - **Windows:** `ipconfig` (Look for `IPv4 Address` under your active Wi-Fi adapter, e.g., `192.168.1.50`)
    - **macOS / Linux:** `ifconfig` or `ip a`
-2. Point the server URL to your laptop's IP on port **8000**:
+2. Set `HUB_SERVER_URL` in `src/Hub/main.cpp` to your laptop's IP on port **8000** (no path — the firmware appends `/api/clip-events`):
    ```cpp
-   const char* serverURL = "http://192.168.1.50:8000/log_pill";
+   #define HUB_SERVER_URL "http://192.168.1.50:8000"
    ```
 3. > [!WARNING]
-   > **Windows Firewall:** Ensure your Windows network profile is set to **Private** and Windows Defender Firewall permits incoming connections on port `8000` (or `5000`), otherwise the ESP32 connection will time out.
+   > **Windows Firewall:** Ensure your Windows network profile is set to **Private** and Windows Defender Firewall permits incoming connections on port `8000`, otherwise the ESP32 connection will time out.
+
+> [!NOTE]
+> HTTP forwarding only happens in production (`DEMO 0`). With the demo build (`DEMO 1`) the Hub skips the HTTP POST and logs events over serial only.
 
 #### C. Set Local Timezone ([src/Hub/main.cpp](file:///C:/Users/shash/Smart-pill-dispencer/src/Hub/main.cpp#L9-L11))
 By default, the Hub is set to Central European Time (CET/CEST UTC+1/+2). Adjust to match your local timezone:
@@ -201,18 +204,16 @@ By default, the Hub is set to Central European Time (CET/CEST UTC+1/+2). Adjust 
 #define TZ_DST_OFFSET_SEC  3600    // Daylight saving offset (3600 if active, 0 if not used)
 ```
 
-#### D. Select Sensor Type & Margin ([lib/clip_adherence/clip_adherence.cpp](file:///C:/Users/shash/Smart-pill-dispencer/lib/clip_adherence/clip_adherence.cpp#L12-L40))
-Verify `CLIP_SENSOR_TYPE` matches your physical clip sensor:
+#### D. Verify the Box-Sensor Threshold ([lib/clip_adherence/clip_adherence.cpp](lib/clip_adherence/clip_adherence.cpp))
+The clip uses a single **handmade reflective-IR** box sensor (one IR emitter LED + one IR receiver on the ADC pin) — there is no sensor-type switch and no on-pairing baseline calibration. The only open/closed decision is one fixed threshold:
 ```cpp
-// Choose your active hardware backend:
-#define CLIP_SENSOR_TYPE  CLIP_SENSOR_IR_REFLECTIVE   // For TCRT5000 IR reflective module (default)
-// #define CLIP_SENSOR_TYPE  CLIP_SENSOR_PHOTOTRANSISTOR // For photoresistor / ambient light sensor
-
-// For IR reflective, "open" means reading drops by this margin below the closed baseline:
-#define CLIP_SENSOR_REFLECT_MARGIN  500
+// "open" = raw ADC reading below this value (CLOSED = reflection = high):
+#define CLIP_SENSOR_REFLECT_THRESHOLD 3443
+// After the box re-closes it must stay closed this long before counting "closed":
+#define CLOSED_CONFIRM_MS  30000   // (3 s CLIP_MODE_TEST, 5 s CLIP_MODE_DEMO)
 ```
 > [!TIP]
-> **Live ADC Calibration:** Set `#define CLIP_SENSOR_DEBUG 1` in `clip_adherence.cpp` to stream live ADC readings over the Serial monitor (115200 baud) when opening/closing the box.
+> **Live ADC Calibration:** Set `#define CLIP_SENSOR_DEBUG 1` in `clip_adherence.cpp` to stream live ADC readings over the Serial monitor (115200 baud) when opening/closing the box, then set `CLIP_SENSOR_REFLECT_THRESHOLD` to a value between the closed and open readings.
 
 #### E. Bench Testing Flags ([src/Clip/main.cpp](file:///C:/Users/shash/Smart-pill-dispencer/src/Clip/main.cpp#L25-L35))
 While prototyping on a breadboard over USB:
@@ -249,49 +250,14 @@ pio run -e esp32-c3-devkitm-1 -t monitor
 
 ### 4. Forwarding Hardware Events to Cloud Firestore
 
-In [src/Hub/main.cpp](file:///C:/Users/shash/Smart-pill-dispencer/src/Hub/main.cpp#L410-L460), the function `handle_hub_events()` catches adherence events received from clips over ESP-NOW (`MSG_TAKEN`, `MSG_MISSED`, `MSG_BOX_OPEN`).
+In [src/Hub/main.cpp](src/Hub/main.cpp), `handle_hub_events()` drains adherence events the clips report over ESP-NOW (`MSG_TAKEN`, `MSG_MISSED`, `MSG_BOX_OPEN`, `MSG_BATTERY`) and applies them to the pill list / LCD.
 
-To forward these events directly to the Flask backend and Cloud Firestore, implement an HTTP POST call:
+Forwarding to the web server is already implemented in `hub_post_clip_event()`, which POSTs a JSON payload to `HUB_SERVER_URL + "/api/clip-events"`:
+- `MSG_TAKEN` → `clip_state: "opened"` — the server matches the signal to a scheduled dose, writes the `intakes` doc, and decrements `medicines.stock`.
+- `MSG_MISSED` and `MSG_BOX_OPEN` are **not** forwarded: the dashboard derives "missed" from the absence of a taken record, and box-open is a local LCD banner only.
+- The POST is gated by `#if !DEMO` — with the demo build (`DEMO 1`) the Hub logs the event over serial and skips the HTTP call.
 
-```cpp
-#include <WiFi.h>
-#include <HTTPClient.h>
-
-// Direct hardware endpoint (zero-config, no auth required):
-const char* flaskServerURL = "http://192.168.1.50:8000/log_pill";
-
-void sendPillEvent(const char* deviceId, int slotId, const char* state, const char* timestamp) {
-  if (WiFi.status() != WL_CONNECTED) {
-    Serial.println("[HTTP] Wi-Fi not connected, cannot send pill event");
-    return;
-  }
-  HTTPClient http;
-  http.begin(flaskServerURL);
-  http.addHeader("Content-Type", "application/json");
-
-  String json = "{\"device_id\":\"" + String(deviceId) + 
-                "\",\"slot_id\":" + String(slotId) + 
-                ",\"clip_state\":\"" + String(state) + 
-                "\",\"sensor_timestamp\":\"" + String(timestamp) + "\"}";
-
-  int httpCode = http.POST(json);
-  Serial.printf("[HTTP] Logged event to backend, code: %d\n", httpCode);
-  http.end();
-}
-```
-
-Call `sendPillEvent()` in `handle_hub_events()` under `case MSG_TAKEN:` and `case MSG_BOX_OPEN:`:
-```cpp
-case MSG_TAKEN:
-    pill = find_pill_by_node(node_id);
-    if (pill != NULL) {
-        // ... update local pill counts ...
-        pill_list_save();
-    }
-    // Forward to Cloud Firestore via Flask backend
-    sendPillEvent("ESP_001", node_id, "opened", "2026-11-20T15:30:00");
-    break;
-```
+The clip's MAC (`node_id_to_device()`) is sent as the stable `device_id`/`clip_id` the server keys clips on; `format_iso_local()` timestamps the event as a local `YYYY-MM-DDTHH:MM:SS` string.
 
 ---
 
@@ -318,11 +284,12 @@ Follow this sequence to run the complete hardware-to-cloud system:
 5. **Simulate or Trigger an Intake:**
    - At the scheduled dose time, the Clip emits an audible alarm and flashes its LED.
    - Open the pill box lid:
-     - The IR reflective sensor detects the lid opening (`baseline - 500`).
+     - The IR reflective sensor detects the lid opening (raw ADC drops below `CLIP_SENSOR_REFLECT_THRESHOLD`).
      - The Clip stops the alarm and transmits `MSG_TAKEN` to the Hub via ESP-NOW.
-     - The Hub displays `Box open! Clip #1` on the LCD and fires an HTTP POST to `http://192.168.1.50:8000/log_pill`.
-     - The Flask backend saves the event to Cloud Firestore (`pill_logs` collection) and decrements remaining medication inventory.
+     - The Hub increments the pill's taken/remaining counters and (in production, `DEMO 0`) POSTs `clip_state: "opened"` to `/api/clip-events`.
+     - The web server saves the event to Cloud Firestore (`pill_logs` collection) and decrements remaining medication inventory.
      - The Web Dashboard and Calendar update immediately with on-time adherence stats!
+   - Opening the box with no active intake sends `MSG_BOX_OPEN`, and the Hub shows `Box open! Clip #N` on the LCD.
 
 ---
 
@@ -334,26 +301,23 @@ Follow this sequence to run the complete hardware-to-cloud system:
 | **Hub hangs on `Connecting WiFi`** | Wrong credentials or 5 GHz band | Verify `include/wifi_config.h`. Ensure your router broadcasts a 2.4 GHz network (ESP32 cannot connect to 5 GHz). |
 | **HTTP POST returns `-1` / connection refused / timed out** | Incorrect IP or Firewall blocked | Run `ipconfig` to re-check your laptop's IP address. In Windows Firewall settings, allow incoming traffic on port `8000`. |
 | **Clip disconnects from USB Serial every 30 seconds** | ESP32 deep sleep enabled | Set `#define DEEP_SLEEP_ON 0` in `src/Clip/main.cpp` while debugging on USB. |
-| **Clip triggers false `TAKEN` when box is still closed** | IR margin too sensitive | Run `pio run -e bench-ir -t upload` to inspect raw ADC. Increase `CLIP_SENSOR_REFLECT_MARGIN` (e.g., from `500` to `700`) in `lib/clip_adherence/clip_adherence.cpp`. |
+| **Clip triggers false `TAKEN` when box is still closed** | Threshold too close to the closed reading, or a re-open glitch | Raise `CLIP_SENSOR_REFLECT_THRESHOLD` in `lib/clip_adherence/clip_adherence.cpp` (measure the closed vs open ADC with `CLIP_SENSOR_DEBUG`); the box must also stay closed for `CLOSED_CONFIRM_MS` before a new open can count as taken. |
 | **False low-battery alert on Hub LCD** | Unwired ADC pin floating | Set `#define CLIP_BATTERY_PIN 0xFF` in `src/Clip/main.cpp` if no battery divider is wired on the breadboard. |
 
 ---
 
 ## Sensor Calibration Bench
 
-To calibrate custom IR reflective or phototransistor sensors before deployment:
+To calibrate the handmade reflective-IR box sensor before deployment:
 
 ```bash
 # Flash reflective-IR calibration bench
 pio run -e bench-ir -t upload
-
-# Flash phototransistor calibration bench
-pio run -e bench-photodiode -t upload
+# or flash + log in one step:  .venv/bin/python scripts/ir_run.py --threshold 3443
 ```
 
-Point the sensor at a closed box, note the baseline reading, then open the box. Set thresholds in `lib/clip_adherence/clip_adherence.cpp`:
-- `CLIP_SENSOR_REFLECT_MARGIN`: drop below baseline required to trigger "opened" (default: `500`).
-- `CLIP_SENSOR_REFLECT_THRESHOLD`: fallback threshold (default: `1500`).
+Point the sensor at a closed box, note the reading, then open the box and note the open reading. Set the decision threshold in `lib/clip_adherence/clip_adherence.cpp`:
+- `CLIP_SENSOR_REFLECT_THRESHOLD`: the fixed open/closed decision point — "open" when the raw ADC reading is below it (default: `3443`, midway between a typical closed and open reading).
 
 ---
 
@@ -379,10 +343,11 @@ Smart-pill-dispencer/
 ├── src/
 │   ├── Hub/main.cpp          # ESP32 Hub controller firmware (LCD, menu, Wi-Fi/NTP)
 │   ├── Clip/main.cpp         # ESP32-C3 Clip companion firmware (sensor, buzzer, deep sleep)
-│   ├── BenchIR/              # Standalone reflective IR calibration firmware
-│   └── BenchPhotodiode/      # Standalone photodiode calibration firmware
+│   └── BenchIR/              # Standalone reflective IR calibration firmware
 ├── lib/                      # Core embedded C++ libraries (clip_adherence, hub_comms, protocol)
 ├── include/                  # Header configs (wifi_config.h, etc.)
+├── scripts/                  # Python bench tooling (ir_*) + Hub+Clip serial capture (demo_log.py)
+├── demo_logs/                # Hub+Clip serial captures written by scripts/demo_log.py
 └── platformio.ini            # PlatformIO build environments and board configurations
 ```
 

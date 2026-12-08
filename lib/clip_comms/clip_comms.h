@@ -7,14 +7,14 @@
 
 // Clip operating mode (pick ONE):
 //   CLIP_MODE_REAL   production: real schedule + clock, deep sleep, hourly re-sync.
-//   CLIP_MODE_DEMO   fast demo: compressed timers, no sleep, synthetic intakes,
-//                    millis-based missed window (no WiFi/NTP needed).
 //   CLIP_MODE_TEST   full-feature test: the real deep-sleep + clock + schedule +
 //                    time-sync paths, but with shortened intervals so every
 //                    feature can be exercised and observed in minutes.
+//   CLIP_MODE_DEMO   joint demo (paired with the Hub's DEMO flag): real schedule
+//                    + clock + deep sleep, compressed timers, verbose logging.
 #define CLIP_MODE_REAL  0
-#define CLIP_MODE_DEMO  1
-#define CLIP_MODE_TEST  2
+#define CLIP_MODE_TEST  1
+#define CLIP_MODE_DEMO  2
 
 #define CLIP_MODE  CLIP_MODE_TEST
 
@@ -86,10 +86,10 @@ bool clip_comms_send_box_open(void);
 // that accumulates over deep sleep. The request is best-effort; the hub answers
 // with a reliable MSG_TIME_RESPONSE (see protocol.h).
 
-#if CLIP_MODE == CLIP_MODE_TEST
-#define CLIP_RESYNC_INTERVAL_SEC (30u)   // test: observe time re-sync quickly
+#if CLIP_MODE == CLIP_MODE_REAL
+#define CLIP_RESYNC_INTERVAL_SEC (3600u) // design doc: hourly re-sync
 #else
-#define CLIP_RESYNC_INTERVAL_SEC (3600u) // design doc: hourly re-sync (dev: 30 s)
+#define CLIP_RESYNC_INTERVAL_SEC (30u)   // test + demo: observe time re-sync quickly
 #endif
 
 // Send MSG_TIME_REQUEST and wait up to `timeout_ms` for the hub's response. On

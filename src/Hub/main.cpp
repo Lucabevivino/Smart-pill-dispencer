@@ -16,28 +16,12 @@
 // Server the Hub forwards adherence events to (EDIT: your PC's local IP).
 #define HUB_SERVER_URL "http://192.168.2.1:8000"
 
-// Hub demo mode:
-//   DEMO_OFF  (0) — normal: forward real clip MSG_TAKEN events to the server.
-//   DEMO_COMM (1) — comms check: one GET /api/status at boot, show the result.
-//   DEMO_FULL (2) — full demo: after the user pairs a pill via "Add a pill",
-//                   simulate the dose time arriving + box opening, then report
-//                   the taken dose to the server (+10 s).
-//   DEMO_HALF (3) — half-automated: after the user pairs a pill via "Add a pill",
-//                   post "taken" (+10 s) then "missed" (+20 s) automatically.
-#define DEMO_OFF  0
-#define DEMO_COMM 1
-#define DEMO_FULL 2
-#define DEMO_HALF 3
-#define DEMO      DEMO_HALF
-
-// Full-demo cadence: how long after "Add a pill" the hub simulates the dose
-// time arriving and the box opening (the taken post fires once).
-#define DEMO_FULL_TAKEN_MS 10000
-
-// Half-demo cadence: taken / not-taken posts fire this long after the demo pill
-// is created (each once).
-#define DEMO_HALF_TAKEN_MS  10000
-#define DEMO_HALF_MISSED_MS 20000
+// Hub demo switch — only controls whether adherence events are forwarded to the
+// web server. Everything else (pairing a clip, adding a pill, setting its
+// schedule, opening/closing the box) is manual, exactly as in production:
+//   DEMO 0 — forward real clip MSG_TAKEN events to the web server over HTTP.
+//   DEMO 1 — no server: skip the HTTP forward and log everything over serial.
+#define DEMO 1
 
 
 // ---------------------------------------------------------------------------
@@ -217,20 +201,6 @@ bool confirm_yes_no(const char* prompt);
 void enter_name(char* out);
 int  select_pill(const char* title);
 
-#if DEMO == DEMO_HALF || DEMO == DEMO_FULL
-// DEMO_FULL/DEMO_HALF state + helpers. Defined further down (after the HTTP
-// helpers), but function2 (Add a pill) needs them to mirror the pill to the
-// server and arm the timed demo posts.
-static void hub_create_med(const pill_data* pill, uint8_t node_id);
-static time_t demo_slot_when(const week_schedule* sched, int i, int add_min);
-static uint8_t  demo_node_id = 0;
-static uint32_t demo_t0_ms = 0;
-static bool demo_taken_sent = false;
-static bool demo_missed_sent = false;
-static time_t demo_taken_when = 0;   // schedule-derived demo timestamps (see function2)
-static time_t demo_missed_when = 0;
-#endif
-
 // All view functions share the Menu function-pointer type.
 void function1(void* arg1, void* arg2, void* arg3, void* arg4) {
     if (pill_registered == 0) {
@@ -296,7 +266,7 @@ void function2(void* arg1, void* arg2, void* arg3, void* arg4) {
             break;   // box clipped, continue
         }
         if (btn == 'U') {
-            node_release(node_id);   // cancel — don't leave the clip stuck assigned
+            node_release(node_id, millis());   // cancel — don't leave the clip stuck assigned
             return;
         }
     }
@@ -318,7 +288,7 @@ void function2(void* arg1, void* arg2, void* arg3, void* arg4) {
     // 5) Send the node its id, schedule and the current time, then store the
     //    pill in the list.
     if (!hub_comms_assign(node_id, &pending_pill.schedule)) {
-        node_release(node_id);
+        node_release(node_id, millis());
         lcd.clear();
         lcd.setCursor(0, 0);
         lcd.print("Clip offline");
@@ -327,30 +297,6 @@ void function2(void* arg1, void* arg2, void* arg3, void* arg4) {
         return;
     }
     pill_list_add(&pending_pill);
-
-#if DEMO == DEMO_HALF || DEMO == DEMO_FULL
-    // Mirror the newly-added pill onto the server, then arm the timed demo
-    // posts (DEMO_FULL: taken at +10 s; DEMO_HALF: taken +10 s, missed +20 s).
-    hub_create_med(&pending_pill, (uint8_t)node_id);
-    demo_node_id = (uint8_t)node_id;
-    demo_t0_ms = millis();
-    demo_taken_sent = false;
-    demo_missed_sent = false;
-
-    // Pick deterministic demo timestamps from today's schedule slice so the
-    // server matches a dose regardless of the wall clock: "taken" lands 2 min
-    // after the first intake, "missed" 5 min after the last one (skipped when
-    // today has fewer than two intakes — a dose can't be both taken and missed).
-    {
-        time_t now = time(NULL);
-        struct tm tm;
-        localtime_r(&now, &tm);
-        int hub_day = (tm.tm_wday + 6) % 7;   // tm_wday 0=Sun..6=Sat -> 0=Mon..6=Sun
-        const day_schedule* day = &pending_pill.schedule.days[hub_day];
-        demo_taken_when  = day->count > 0  ? demo_slot_when(&pending_pill.schedule, 0, 2) : 0;
-        demo_missed_when = day->count >= 2 ? demo_slot_when(&pending_pill.schedule, day->count - 1, 5) : 0;
-    }
-#endif
 
     // 6) Confirmation.
     lcd.clear();
@@ -397,7 +343,7 @@ void function4(void* arg1, void* arg2, void* arg3, void* arg4) {
     }
 
     hub_comms_remove(pill->node_id);   // tell the clip it has been removed
-    node_release(pill->node_id);       // free the clip slot
+    node_release(pill->node_id, millis());       // free the clip slot
     pill_list_remove(index);
 
     lcd.clear();
@@ -521,87 +467,8 @@ static void hub_post_clip_event(const char* device_id, int slot_id,
     http.end();
 }
 
-// One-shot connectivity check: GET /api/status and report the result.
-static void hub_check_server(void) {
-    Serial.printf("[hub] GET %s/api/status\n", HUB_SERVER_URL);
-
-    HTTPClient http;
-    http.setTimeout(3000);
-    http.begin(String(HUB_SERVER_URL) + "/api/status");
-    int code = http.GET();
-    if (code > 0) {
-        Serial.printf("[hub] server replied %d: %s\n", code, http.getString().c_str());
-        lcd.clear();
-        lcd.setCursor(0, 0);
-        lcd.print("Server OK");
-    } else {
-        Serial.printf("[hub] GET failed: %s\n", http.errorToString(code).c_str());
-        lcd.clear();
-        lcd.setCursor(0, 0);
-        lcd.print("Server unreach");
-    }
-    http.end();
-}
-
-#if DEMO == DEMO_HALF || DEMO == DEMO_FULL
-// Epoch for "today at today's schedule slot `i`, plus `add_min` minutes". The
-// demo taken / missed events claim this timestamp so the server matches a dose
-// deterministically instead of depending on the wall clock.
-static time_t demo_slot_when(const week_schedule* sched, int i, int add_min) {
-    time_t now = time(NULL);
-    struct tm tm;
-    localtime_r(&now, &tm);
-    int hub_day = (tm.tm_wday + 6) % 7;   // tm_wday 0=Sun..6=Sat -> 0=Mon..6=Sun
-    const day_schedule* day = &sched->days[hub_day];
-    tm.tm_hour = day->hours[i];
-    tm.tm_min  = day->minutes[i];
-    tm.tm_sec  = 0;
-    return mktime(&tm) + add_min * 60;
-}
-
-// DEMO_FULL/DEMO_HALF: mirror the pill the user just added onto the server, so the timed
-// taken / missed posts have a medicine to match. Uses today's schedule slice
-// (the hub stores per-day schedules; the server model is one times list + days).
-static void hub_create_med(const pill_data* pill, uint8_t node_id) {
-    char dev[13];
-    node_id_to_device(node_id, dev, sizeof(dev));
-
-    time_t now = time(NULL);
-    struct tm tm;
-    localtime_r(&now, &tm);
-    int hub_day = (tm.tm_wday + 6) % 7;   // tm_wday 0=Sun..6=Sat -> schedule index 0=Mon..6=Sun
-    const day_schedule* day = &pill->schedule.days[hub_day];
-
-    // Build the "times": ["HH:MM", ...] from today's intake slots.
-    char times[64];
-    int off = 0;
-    off += snprintf(times + off, sizeof(times) - off, "[");
-    for (int i = 0; i < day->count; i++) {
-        off += snprintf(times + off, sizeof(times) - off, "%s\"%02d:%02d\"",
-                        i ? "," : "", (int)day->hours[i], (int)day->minutes[i]);
-    }
-    snprintf(times + off, sizeof(times) - off, "]");
-
-    char json[256];
-    snprintf(json, sizeof(json),
-             "{\"clipId\":\"%s\",\"name\":\"%s\",\"times\":%s,\"days\":[%d],\"stock\":%d}",
-             dev, pill->name, times, tm.tm_wday, (int)pill->total);
-
-    Serial.printf("[hub] POST /api/hub/medicines %s\n", json);
-
-    HTTPClient http;
-    http.setTimeout(5000);
-    http.begin(String(HUB_SERVER_URL) + "/api/hub/medicines");
-    http.addHeader("Content-Type", "application/json");
-    int code = http.POST(json);
-    if (code > 0) {
-        Serial.printf("[hub] server replied %d: %s\n", code, http.getString().c_str());
-    } else {
-        Serial.printf("[hub] POST failed: %s\n", http.errorToString(code).c_str());
-    }
-    http.end();
-}
-#endif
+// Production (DEMO=0) forwards MSG_TAKEN via hub_post_clip_event() above. With
+// DEMO=1 that HTTP leg is simply skipped; pairing and pills stay manual.
 
 // Drain adherence events the clips reported and apply them to the pill list /
 // display. Called from the button loop and the top of loop() so events are
@@ -633,7 +500,7 @@ void handle_hub_events(void) {
                 // Forward the adherence update to the web server (a "taken"
                 // signal = clip_state "opened"). MSG_MISSED is left out: the
                 // dashboard derives "missed" from the absence of a taken record.
-#if DEMO != DEMO_COMM
+#if !DEMO
                 {
                     char dev[13];
                     node_id_to_device(node_id, dev, sizeof(dev));
@@ -691,80 +558,6 @@ void handle_hub_events(void) {
             break;
         }
     }
-
-#if DEMO == DEMO_FULL
-    // Full demo: the user paired a pill via "Add a pill" (function2), which
-    // armed demo_node_id / demo_t0_ms and precomputed demo_taken_when. After
-    // DEMO_FULL_TAKEN_MS the hub simulates the dose time arriving and the box
-    // opening, then reports the taken dose to the server (once per pairing).
-    if (demo_node_id != 0) {
-        uint32_t now_ms = millis();
-        if (!demo_taken_sent && now_ms - demo_t0_ms >= DEMO_FULL_TAKEN_MS) {
-            demo_taken_sent = true;
-            if (demo_taken_when != 0) {
-                pill_data* pill = find_pill_by_node(demo_node_id);
-                if (pill != NULL) {
-                    // Simulate the box opening (same banner a real clip's
-                    // MSG_BOX_OPEN would show), then report the taken dose.
-                    Serial.printf("[hub] demo: dose time arrived, box open for %s\n", pill->name);
-                    lcd.clear();
-                    lcd.setCursor(0, 0);
-                    lcd.print("Box open!");
-                    lcd.setCursor(0, 1);
-                    lcd.print("Clip #");
-                    lcd.print((int)demo_node_id);
-
-                    if (pill->taken < pill->total) pill->taken++;
-                    if (pill->remaining > 0) pill->remaining--;
-                    pill_list_save();
-                    char dev[13];
-                    node_id_to_device(demo_node_id, dev, sizeof(dev));
-                    hub_post_clip_event(dev, (int)demo_node_id, "opened", demo_taken_when);
-                    Serial.printf("[hub] demo: %s taken\n", pill->name);
-                }
-            }
-        }
-    }
-#endif
-
-#if DEMO == DEMO_HALF
-    // Half-automated demo: the user paired a pill via "Add a pill" (function2),
-    // which armed demo_node_id / demo_t0_ms and precomputed demo_taken_when /
-    // demo_missed_when. 10 s after pairing the hub posts a "taken" dose, and 10 s
-    // after that a "missed" dose (both with schedule-derived timestamps).
-    if (demo_node_id != 0) {
-        uint32_t now_ms = millis();
-        if (!demo_taken_sent && now_ms - demo_t0_ms >= DEMO_HALF_TAKEN_MS) {
-            demo_taken_sent = true;
-            if (demo_taken_when != 0) {
-                pill_data* pill = find_pill_by_node(demo_node_id);
-                if (pill != NULL) {
-                    if (pill->taken < pill->total) pill->taken++;
-                    if (pill->remaining > 0) pill->remaining--;
-                    pill_list_save();
-                    char dev[13];
-                    node_id_to_device(demo_node_id, dev, sizeof(dev));
-                    hub_post_clip_event(dev, (int)demo_node_id, "opened", demo_taken_when);
-                    Serial.printf("[hub] demo: %s taken\n", pill->name);
-                }
-            }
-        }
-        if (!demo_missed_sent && now_ms - demo_t0_ms >= DEMO_HALF_MISSED_MS) {
-            demo_missed_sent = true;
-            if (demo_missed_when != 0) {
-                pill_data* pill = find_pill_by_node(demo_node_id);
-                if (pill != NULL) {
-                    if (pill->missed < 255) pill->missed++;
-                    pill_list_save();
-                    char dev[13];
-                    node_id_to_device(demo_node_id, dev, sizeof(dev));
-                    hub_post_clip_event(dev, (int)demo_node_id, "missed", demo_missed_when);
-                    Serial.printf("[hub] demo: %s missed\n", pill->name);
-                }
-            }
-        }
-    }
-#endif
 }
 
 // Block until one of the three buttons is pressed and released.
@@ -928,7 +721,7 @@ void configure_day(day_schedule* day, const char* day_abbr) {
         day->hours[i] = (uint8_t)select_value(prompt, 8, 0, 23, 1);
 
         snprintf(prompt, sizeof(prompt), "%s d%d min", day_abbr, i + 1);
-        day->minutes[i] = (uint8_t)select_value(prompt, 0, 0, 55, 5);
+        day->minutes[i] = (uint8_t)select_value(prompt, 0, 0, 59, 1);
     }
 
     // Zero the unused slots so no stale bytes ride over the wire to the clip.
@@ -1029,7 +822,7 @@ void setup() {
     // before the pill was saved).
     for (int id = 1; id <= MAX_NODES; id++) {
         if (node_is_assigned(id) && find_pill_by_node(id) == NULL) {
-            node_release(id);
+            node_release(id, millis());
         }
     }
 
@@ -1064,11 +857,6 @@ void setup() {
 
     // Let the comms layer re-ASSIGN a rebooted clip from the pill list.
     hub_comms_set_schedule_source(schedule_for_node);
-
-#if DEMO == DEMO_COMM
-    hub_check_server();   // one-shot connectivity check; result shown on the LCD
-    delay(2000);          // keep the result visible before the menu takes over
-#endif
 
     menu_head = setup_views();
 }

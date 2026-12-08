@@ -52,9 +52,14 @@ int node_reserve_free(void) {
     return 0;
 }
 
-void node_release(int id) {
+void node_release(int id, uint32_t now_ms) {
     if (id >= 1 && id <= MAX_NODES) {
         nodes[id - 1].assigned = 0;
+        // An assigned clip stops sending HELLO, so its last_seen is already
+        // stale by the time it is released. Refresh it so node_forget_stale()
+        // gives the clip the full grace window to wake and re-announce instead
+        // of wiping the slot before the (sleeping) clip hears the REMOVE.
+        nodes[id - 1].last_seen = now_ms;
         node_persist();
     }
 }

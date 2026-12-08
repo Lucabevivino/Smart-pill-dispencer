@@ -23,8 +23,10 @@ typedef struct Node {
 int node_reserve_free(void);
 
 // Mark node `id` (1-based) as unassigned (still discovered, so it can be
-// re-assigned later).
-void node_release(int id);
+// re-assigned later). `now_ms` refreshes last_seen so the freshly-released node
+// isn't immediately pruned as "stale" before its (usually asleep) clip wakes
+// and re-announces.
+void node_release(int id, uint32_t now_ms);
 
 // True if node `id` (1-based) is currently marked assigned.
 int node_is_assigned(int id);

@@ -285,6 +285,9 @@ static void handle_assign(const assign_msg* a) {
 
     Serial.print("[clip] assigned node #");
     Serial.println((int)node_id);
+#if CLIP_MODE == CLIP_MODE_DEMO
+    Serial.println("[clip] DEMO: schedule assigned");
+#endif
 
     if (set_rtc_from_hub_time(&a->time)) {
         Serial.printf("[clip] RTC set to %d-%02d-%02d %02d:%02d:%02d\n",
@@ -512,6 +515,9 @@ bool clip_comms_register(uint32_t timeout_ms) {
             if (hub_ack) {
                 Serial.print("[clip] registered with hub as node #");
                 Serial.println((int)node_id);
+#if CLIP_MODE == CLIP_MODE_DEMO
+                Serial.println("[clip] DEMO: registered with hub");
+#endif
                 persist_save();
                 return true;
             }
@@ -726,9 +732,16 @@ bool clip_comms_send_battery(void) {
 
 // --- adherence event sends ---
 
-// Queue a minimal (type, seq, node_id) adherence message for reliable delivery.
-// Returns false only if the hub is unknown or the queue is full; otherwise the
-// event is retained and retried until the hub acknowledges it.
+// Human-readable name for an adherence message type, for log lines.
+static const char* event_name(uint8_t type) {
+    switch (type) {
+    case MSG_TAKEN:    return "taken";
+    case MSG_MISSED:   return "missed";
+    case MSG_BOX_OPEN: return "box-open";
+    default:           return "?";
+    }
+}
+
 // Queue a minimal (type, seq, node_id) adherence message for reliable delivery.
 // Returns false only if the hub is unknown or the queue is full; in that case
 // the event is retained (pending_events) and flushed by clip_comms_loop().
@@ -748,6 +761,8 @@ static bool send_node_event(uint8_t type) {
     case MSG_BOX_OPEN: bit = PENDING_BOX_OPEN; break;
     default:           bit = 0;                break;
     }
+
+    Serial.printf("[clip] queued %s to hub\n", event_name(type));
 
     if (!hub_found || !reliable_send(&tx, hub_mac, &m, sizeof(m))) {
         if (bit != 0) {

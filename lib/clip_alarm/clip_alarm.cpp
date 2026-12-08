@@ -218,6 +218,20 @@ void clip_alarm_self_test(void) {
     Serial.println("[clip] self-test done (green 3x + red 1x + buzzer 1x)");
 }
 
+void clip_alarm_paired(void) {
+    // Two quick green blinks + a short beep — "paired with hub" confirmation.
+    for (int i = 0; i < 2; i++) {
+        set_rgb(false, true, false);
+        delay(120);
+        set_rgb(false, false, false);
+        delay(120);
+    }
+    ledcWriteTone(LEDC_CHANNEL, SIREN_HIGH_HZ);
+    delay(200);
+    ledcWrite(LEDC_CHANNEL, 0);
+    Serial.println("[clip] paired with hub (green 2x + buzzer)");
+}
+
 void clip_alarm_blink(uint8_t seconds) {
     if (seconds == 0) {
         return;

@@ -1,0 +1,688 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Smart Pill Dispenser — Device Configuration Reference</title>
+<style>
+  /* ============================ design tokens ============================ */
+  :root {
+    --bg: #f7f8fa;
+    --bg-soft: #eef0f4;
+    --surface: #ffffff;
+    --surface-2: #f4f6f9;
+    --border: #dde1e7;
+    --border-strong: #c7ccd6;
+    --text: #1b1f27;
+    --text-muted: #5b6472;
+    --accent: #0b6fbf;
+    --accent-strong: #085a9c;
+    --accent-soft: #e3f0fb;
+    --code-bg: #f2f4f7;
+    --code-border: #dde1e7;
+    --code-text: #17324d;
+    --note-border: #0b6fbf;
+    --note-bg: #eef6fd;
+    --warn-border: #b7791f;
+    --warn-bg: #fdf3e3;
+    --tip-border: #2f855a;
+    --tip-bg: #eefaf3;
+    --sidebar-bg: #eceef3;
+    --sidebar-active: #ffffff;
+    --header-h: 56px;
+    --sidebar-w: 300px;
+    --mono: "SFMono-Regular", ui-monospace, "JetBrains Mono", Menlo, Consolas, "Liberation Mono", monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  }
+  :root[data-theme="dark"] {
+    --bg: #12151b;
+    --bg-soft: #181c24;
+    --surface: #1b2029;
+    --surface-2: #20262f;
+    --border: #2c333f;
+    --border-strong: #3a4250;
+    --text: #e6e9ef;
+    --text-muted: #98a1b0;
+    --accent: #57a8e8;
+    --accent-strong: #7cc0f0;
+    --accent-soft: #16283a;
+    --code-bg: #141922;
+    --code-border: #2c333f;
+    --code-text: #cfe3f5;
+    --note-border: #57a8e8;
+    --note-bg: #14263a;
+    --warn-border: #e0a24f;
+    --warn-bg: #2d2417;
+    --tip-border: #57c184;
+    --tip-bg: #13291e;
+    --sidebar-bg: #161a22;
+    --sidebar-active: #20262f;
+  }
+
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; scroll-padding-top: calc(var(--header-h) + 16px); }
+  body {
+    margin: 0;
+    font-family: var(--sans);
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.6;
+    font-size: 15.5px;
+  }
+
+  /* ============================ top bar ============================ */
+  .topbar {
+    position: fixed; top: 0; left: 0; right: 0; height: var(--header-h);
+    display: flex; align-items: center; gap: 12px; padding: 0 16px;
+    background: var(--surface); border-bottom: 1px solid var(--border); z-index: 40;
+  }
+  .topbar .brand { font-weight: 700; letter-spacing: -0.01em; white-space: nowrap; }
+  .topbar .brand span { color: var(--accent); }
+  .topbar .search-wrap { flex: 1; max-width: 560px; margin: 0 auto; }
+  .topbar input[type="search"] {
+    width: 100%; padding: 8px 12px; border-radius: 8px; border: 1px solid var(--border-strong);
+    background: var(--bg); color: var(--text); font-size: 14px; outline: none;
+  }
+  .topbar input[type="search"]:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  .topbar button {
+    border: 1px solid var(--border-strong); background: var(--surface); color: var(--text);
+    border-radius: 8px; padding: 7px 12px; font-size: 13px; cursor: pointer; white-space: nowrap;
+  }
+  .topbar button:hover { border-color: var(--accent); color: var(--accent); }
+  #menu-btn { display: none; }
+
+  /* ============================ layout ============================ */
+  .shell { display: flex; padding-top: var(--header-h); }
+  .sidebar {
+    position: fixed; top: var(--header-h); bottom: 0; left: 0; width: var(--sidebar-w);
+    overflow-y: auto; background: var(--sidebar-bg); border-right: 1px solid var(--border);
+    padding: 14px 12px 40px; z-index: 30;
+  }
+  .sidebar .group-label {
+    font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.07em; color: var(--text-muted);
+    margin: 16px 6px 6px; font-weight: 700;
+  }
+  .sidebar a {
+    display: block; padding: 6px 10px; border-radius: 7px; color: var(--text);
+    text-decoration: none; font-size: 13.5px; border-left: 2px solid transparent;
+  }
+  .sidebar a:hover { background: var(--accent-soft); color: var(--accent-strong); }
+  .sidebar a.active {
+    background: var(--sidebar-active); border-left-color: var(--accent);
+    box-shadow: 0 1px 2px rgba(0,0,0,0.06); font-weight: 600; color: var(--accent-strong);
+  }
+  .sidebar a.lvl2 { padding-left: 22px; font-size: 13px; }
+
+  .content { flex: 1; margin-left: var(--sidebar-w); padding: 28px 40px 80px; max-width: 980px; }
+  .content section { margin-bottom: 48px; }
+
+  /* ============================ typography ============================ */
+  h1 { font-size: 28px; letter-spacing: -0.02em; margin: 4px 0 8px; }
+  h2 { font-size: 21px; margin: 40px 0 12px; padding-bottom: 8px; border-bottom: 1px solid var(--border); letter-spacing: -0.01em; }
+  h3 { font-size: 16.5px; margin: 26px 0 8px; }
+  .subtitle { color: var(--text-muted); font-size: 15px; margin: 0 0 20px; }
+  code {
+    font-family: var(--mono); font-size: 0.86em; background: var(--code-bg);
+    border: 1px solid var(--code-border); border-radius: 5px; padding: 1px 5px; color: var(--code-text);
+  }
+  a { color: var(--accent); }
+  .file-link { text-decoration: none; font-family: var(--mono); font-size: 0.82em; white-space: nowrap; }
+  .file-link:hover { text-decoration: underline; }
+  .muted { color: var(--text-muted); }
+
+  /* ============================ parameter tables ============================ */
+  table.params { width: 100%; border-collapse: collapse; margin: 12px 0 20px; font-size: 13.5px; }
+  table.params th, table.params td {
+    text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--border); vertical-align: top;
+  }
+  table.params th {
+    font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-muted);
+    border-bottom: 2px solid var(--border-strong); white-space: nowrap;
+  }
+  table.params td.name { font-family: var(--mono); font-size: 0.86em; color: var(--accent-strong); white-space: nowrap; }
+  table.params td.val { font-family: var(--mono); font-size: 0.84em; white-space: nowrap; }
+  table.params tr:hover td { background: var(--surface-2); }
+
+  /* ============================ code blocks ============================ */
+  pre.code {
+    position: relative; background: var(--code-bg); border: 1px solid var(--code-border);
+    border-radius: 9px; padding: 14px 16px; overflow-x: auto; font-size: 13px;
+  }
+  pre.code code { background: none; border: none; padding: 0; color: var(--code-text); }
+  .copy-btn {
+    position: absolute; top: 8px; right: 8px; padding: 4px 10px; font-size: 12px;
+    border: 1px solid var(--border-strong); background: var(--surface); color: var(--text-muted);
+    border-radius: 6px; cursor: pointer; opacity: 0.85;
+  }
+  .copy-btn:hover { opacity: 1; color: var(--accent); border-color: var(--accent); }
+  .copy-btn.done { color: var(--tip-border); border-color: var(--tip-border); }
+
+  /* ============================ callouts ============================ */
+  .callout {
+    border-left: 4px solid; border-radius: 0 8px 8px 0; padding: 12px 16px; margin: 16px 0;
+    font-size: 14px; background: var(--note-bg);
+  }
+  .callout .tag { font-weight: 700; text-transform: uppercase; font-size: 11.5px; letter-spacing: 0.05em; display: block; margin-bottom: 4px; }
+  .callout.note  { border-color: var(--note-border); background: var(--note-bg); }
+  .callout.note  .tag { color: var(--note-border); }
+  .callout.warning { border-color: var(--warn-border); background: var(--warn-bg); }
+  .callout.warning .tag { color: var(--warn-border); }
+  .callout.tip   { border-color: var(--tip-border); background: var(--tip-bg); }
+  .callout.tip   .tag { color: var(--tip-border); }
+  .callout p { margin: 0; }
+  .callout p + p { margin-top: 8px; }
+
+  /* ============================ mode chips ============================ */
+  .mode-table td.mode-name { font-weight: 700; font-family: var(--mono); font-size: 0.9em; }
+
+  /* ============================ responsive ============================ */
+  @media (max-width: 860px) {
+    #menu-btn { display: inline-block; }
+    .sidebar { transform: translateX(-100%); transition: transform 0.18s ease; width: min(82vw, 320px); }
+    .sidebar.open { transform: translateX(0); box-shadow: 4px 0 24px rgba(0,0,0,0.25); }
+    .content { margin-left: 0; padding: 20px 16px 80px; }
+    .topbar .brand { font-size: 14px; }
+  }
+</style>
+</head>
+<body>
+<header class="topbar">
+  <button id="menu-btn" aria-label="Toggle navigation">☰</button>
+  <div class="brand">MedClip <span>· Device Config</span></div>
+  <div class="search-wrap">
+    <input type="search" id="search" placeholder="Search parameters, files, values…" aria-label="Search">
+  </div>
+  <button id="theme-btn" aria-label="Toggle theme">Dark</button>
+</header>
+
+<div class="shell">
+  <nav class="sidebar" id="sidebar" aria-label="Table of contents">
+    <div class="group-label">Getting started</div>
+    <a href="#overview">Overview</a>
+    <a href="#build">Build &amp; flash</a>
+    <a href="#demo-vs-production">Demo → production</a>
+
+    <div class="group-label">Clip (ESP32-C3)</div>
+    <a href="#clip-mode">Operating mode</a>
+    <a href="#clip-pins">Pins, battery &amp; sleep</a>
+    <a href="#clip-adherence">Adherence &amp; intake windows</a>
+    <a href="#clip-alarm">Alarm &amp; audio</a>
+    <a href="#clip-comms">Scan &amp; registration</a>
+
+    <div class="group-label">Hub (ESP32)</div>
+    <a href="#hub-network">Network, time &amp; server</a>
+    <a href="#hub-ui">LCD, buttons &amp; names</a>
+    <a href="#hub-comms">Discovery &amp; comms</a>
+
+    <div class="group-label">Shared &amp; limits</div>
+    <a href="#shared">Protocol limits</a>
+    <a href="#node-limit">Clip/node limit</a>
+    <a href="#delivery">Delivery buffers</a>
+    <a href="#view-limit">Menu view list</a>
+
+    <div class="group-label">Appendix</div>
+    <a href="#bench">Box-sensor bench</a>
+  </nav>
+
+  <main class="content" id="content">
+
+    <section id="overview">
+      <h1>Device Configuration Reference</h1>
+      <p class="subtitle">Every tunable <code>#define</code> and constant in the Hub and Clip firmware, with its file and line number.</p>
+
+      <p>This page catalogs the parameters that change how the two ESP32 devices behave — timing windows, intake/day and clip/pill limits, sensor thresholds, alarm tuning, pin wiring, and operating mode. The web server (<code>web/server/</code>) is intentionally out of scope.</p>
+
+      <div class="callout note">
+        <span class="tag">Note</span>
+        <p>Each row's <strong>File</strong> is a clickable relative link — it opens the raw source file in a new browser tab. The <strong>Line</strong> column is shown as text: browsers render <code>.cpp</code>/<code>.h</code> files as plain text and cannot scroll to a specific line number. Use the line number to find the symbol with <code>Ctrl/Cmd&nbsp;+&nbsp;F</code> once the file is open.</p>
+      </div>
+
+      <div class="callout warning">
+        <span class="tag">Warning</span>
+        <p>Both devices currently build in <strong>demo/test</strong> configuration, not production. Before shipping, flip <code>CLIP_MODE</code> to <code>CLIP_MODE_REAL</code>, set <code>DEMO = 0</code> on the Hub, point <code>HUB_SERVER_URL</code> at your real server IP, and wire/set the battery pin. See <a href="#demo-vs-production">Demo → production</a>.</p>
+      </div>
+
+      <h3>How the source is organized</h3>
+      <p>Pins and mode switches live at the top of each <code>main.cpp</code>; timing and behavioral tuning lives in the <code>lib/*/</code> module that owns that behavior. A parameter defined in a <code>.cpp</code> file is private to that module — change it there. A parameter defined in a <code>.h</code> is visible to anything that includes it (and is what the plan calls a "shared limit").</p>
+    </section>
+
+    <section id="build">
+      <h2>Build &amp; flash</h2>
+      <p>Three PlatformIO environments (defined in <a class="file-link" href="../../platformio.ini" target="_blank">platformio.ini</a>):</p>
+      <pre class="code"><code>pio run -e esp32-wroom-devkitm-1    # Hub   (board: esp32dev)
+pio run -e esp32-c3-devkitm-1       # Clip  (board: dfrobot_beetle_esp32c3)
+pio run -e bench-ir                 # Reflective-IR box-sensor bench</code><button class="copy-btn">Copy</button></pre>
+      <pre class="code"><code>pio run -e esp32-wroom-devkitm-1 -t upload
+pio run -e esp32-wroom-devkitm-1 -t monitor   # 115200 baud</code><button class="copy-btn">Copy</button></pre>
+      <p class="muted">The Hub and Clip each compile only their own <code>src/&lt;device&gt;/**</code> tree via <code>build_src_filter</code>; the shared code is in <code>lib/</code>.</p>
+    </section>
+
+    <section id="demo-vs-production">
+      <h2>Demo → production checklist</h2>
+      <p>The two knobs that switch the whole system between demo and production behaviour, plus the settings that still need real values:</p>
+      <table class="params">
+        <thead><tr><th>Setting</th><th>Demo/test value</th><th>Production value</th><th>Where</th></tr></thead>
+        <tbody>
+          <tr><td class="name">CLIP_MODE</td><td class="val">CLIP_MODE_DEMO</td><td class="val">CLIP_MODE_REAL</td><td><a class="file-link" href="../../lib/clip_comms/clip_comms.h" target="_blank">lib/clip_comms/clip_comms.h:19</a></td></tr>
+          <tr><td class="name">DEMO</td><td class="val">1</td><td class="val">0</td><td><a class="file-link" href="../../src/Hub/main.cpp" target="_blank">src/Hub/main.cpp:24</a></td></tr>
+          <tr><td class="name">HUB_SERVER_URL</td><td class="val">http://192.168.2.1:8000</td><td class="val">your PC's LAN IP</td><td><a class="file-link" href="../../src/Hub/main.cpp" target="_blank">src/Hub/main.cpp:17</a></td></tr>
+          <tr><td class="name">CLIP_BATTERY_PIN</td><td class="val">0xFF (disabled)</td><td class="val">3 (ADC GPIO)</td><td><a class="file-link" href="../../src/Clip/main.cpp" target="_blank">src/Clip/main.cpp:33</a></td></tr>
+          <tr><td class="name">CLIP_SENSOR_REFLECT_THRESHOLD</td><td class="val">3443 (fallback)</td><td class="val">calibrated value</td><td><a class="file-link" href="../../lib/clip_adherence/clip_adherence.cpp" target="_blank">lib/clip_adherence/clip_adherence.cpp:30</a></td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section id="clip-mode">
+      <h2>Clip — operating mode</h2>
+      <p><a class="file-link" href="../../lib/clip_comms/clip_comms.h" target="_blank">lib/clip_comms/clip_comms.h</a> selects how the clip runs. The three mode constants are just labels for the one switch, <code>CLIP_MODE</code>.</p>
+      <table class="params">
+        <thead><tr><th>Name</th><th>Value</th><th>Line</th><th>Description</th></tr></thead>
+        <tbody>
+          <tr><td class="name">CLIP_MODE_REAL</td><td class="val">0</td><td>15</td><td>Production: real schedule + clock, deep sleep, hourly re-sync.</td></tr>
+          <tr><td class="name">CLIP_MODE_TEST</td><td class="val">1</td><td>16</td><td>Full features (deep sleep + clock + time-sync) but shortened intervals, observable in minutes.</td></tr>
+          <tr><td class="name">CLIP_MODE_DEMO</td><td class="val">2</td><td>17</td><td>Joint demo (pairs with the Hub's <code>DEMO</code> flag): real schedule + clock + deep sleep, compressed timers, verbose logging.</td></tr>
+          <tr><td class="name">CLIP_MODE</td><td class="val">CLIP_MODE_DEMO</td><td>19</td><td><strong>The active mode.</strong> Set to <code>CLIP_MODE_REAL</code> for production.</td></tr>
+        </tbody>
+      </table>
+
+      <h3>Re-sync interval (per mode)</h3>
+      <p><code>CLIP_RESYNC_INTERVAL_SEC</code> is how often the clip re-anchors its RTC from the hub to correct drift that accumulates over deep sleep.</p>
+      <table class="params">
+        <thead><tr><th>Name</th><th>Value</th><th>Line</th><th>Description</th></tr></thead>
+        <tbody>
+          <tr><td class="name">CLIP_RESYNC_INTERVAL_SEC</td><td class="val">3600</td><td>90</td><td>Under <code>CLIP_MODE_REAL</code> — hourly re-sync.</td></tr>
+          <tr><td class="name">CLIP_RESYNC_INTERVAL_SEC</td><td class="val">30</td><td>92</td><td>Under <code>CLIP_MODE_TEST</code>/<code>CLIP_MODE_DEMO</code> — observe re-sync quickly.</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section id="clip-pins">
+      <h2>Clip — pins, battery &amp; sleep</h2>
+      <p><a class="file-link" href="../../src/Clip/main.cpp" target="_blank">src/Clip/main.cpp</a> — hardware wiring and the deep-sleep scheduler. Pins are ADC-capable / GPIO on the ESP32-C3.</p>
+      <table class="params">
+        <thead><tr><th>Name</th><th>Value</th><th>Line</th><th>Description</th></tr></thead>
+        <tbody>
+          <tr><td class="name">CLIP_LED_RED_PIN</td><td class="val">5</td><td>15</td><td>RGB LED red channel — steady = battery low.</td></tr>
+          <tr><td class="name">CLIP_LED_GREEN_PIN</td><td class="val">6</td><td>16</td><td>RGB LED green channel — alert/identify blink.</td></tr>
+          <tr><td class="name">CLIP_LED_BLUE_PIN</td><td class="val">1</td><td>17</td><td>RGB LED blue channel — unused.</td></tr>
+          <tr><td class="name">CLIP_ALARM_BUZZER_PIN</td><td class="val">7</td><td>18</td><td>Passive buzzer, driven by LEDC PWM.</td></tr>
+          <tr><td class="name">CLIP_ADHERENCE_SENSOR_PIN</td><td class="val">0</td><td>24</td><td>Reflective-IR box sensor input (must be ADC-capable, GPIO0–4; avoid strapping pin GPIO2).</td></tr>
+          <tr><td class="name">CLIP_BATTERY_PIN</td><td class="val">0xFF</td><td>33</td><td>Battery ADC pin. <code>0xFF</code> disables sensing. Wired value is GPIO3.</td></tr>
+          <tr><td class="name">CLIP_BATTERY_DIVIDER</td><td class="val">2.0f</td><td>34</td><td>(battery / ADC) ratio of the resistor divider; scales the reading back to real voltage.</td></tr>
+          <tr><td class="name">DEEP_SLEEP_ON</td><td class="val">1</td><td>42</td><td>Enable deep sleep between intakes/re-syncs. Unconditionally <code>1</code> in every mode.</td></tr>
+          <tr><td class="name">CLIP_MIN_SLEEP_SEC</td><td class="val">1</td><td>45</td><td>Don't sleep for less than this — the wake overhead isn't worth it.</td></tr>
+          <tr><td class="name">CLIP_RESYNC_RETRY_MS</td><td class="val">30000</td><td>48</td><td>How often to retry a failed re-sync while the hub is unreachable.</td></tr>
+          <tr><td class="name">CLIP_RESCAN_INTERVAL_MS</td><td class="val">1000</td><td>52</td><td>How often to retry a full hub scan while the clip has no hub.</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section id="clip-adherence">
+      <h2>Clip — adherence &amp; intake windows</h2>
+      <p><a class="file-link" href="../../lib/clip_adherence/clip_adherence.cpp" target="_blank">lib/clip_adherence/clip_adherence.cpp</a> — the box + intake state machines and the reflective-IR sensor decision.</p>
+
+      <h3>Box sensor</h3>
+      <table class="params">
+        <thead><tr><th>Name</th><th>Value</th><th>Line</th><th>Description</th></tr></thead>
+        <tbody>
+          <tr><td class="name">CLIP_SENSOR_REFLECT_THRESHOLD</td><td class="val">3443</td><td>30</td><td>Fallback "open" threshold (raw 12-bit ADC, 0–4095). Open = reading below this. Used only until a closed baseline is sampled on pairing.</td></tr>
+          <tr><td class="name">CLIP_SENSOR_REFLECT_MARGIN</td><td class="val">500</td><td>35</td><td>"Open" = reading drops this far below the stored closed baseline. Re-calibrated on pairing.</td></tr>
+          <tr><td class="name">CLIP_SENSOR_DEBOUNCE_MS</td><td class="val">20</td><td>40</td><td>A raw reading must hold steady this long before it's trusted (prevents chattering).</td></tr>
+          <tr><td class="name">CLIP_SENSOR_DEBUG</td><td class="val">0</td><td>44</td><td>Set to <code>1</code> to stream the raw ADC value over serial for threshold calibration.</td></tr>
+        </tbody>
+      </table>
+
+      <div class="callout tip">
+        <span class="tag">Tip</span>
+        <p>To calibrate the sensor: set <code>CLIP_SENSOR_DEBUG</code> to <code>1</code>, flash, and read the serial stream with the box open vs. closed. Pick a threshold/margin with clear separation. Set <code>CLIP_SENSOR_DEBUG</code> back to <code>0</code> after.</p>
+      </div>
+
+      <h3>Intake timing (values change with <code>CLIP_MODE</code>)</h3>
+      <p>These are defined in a per-mode <code>#if</code>/<code>#elif</code>/<code>#else</code> block (lines 47–62). The value you get depends on the active <code>CLIP_MODE</code>.</p>
+      <table class="params mode-table">
+        <thead><tr><th>Name</th><th>REAL</th><th>TEST</th><th>DEMO</th><th>Line</th><th>Description</th></tr></thead>
+        <tbody>
+          <tr><td class="mode-name">INTAKE_WINDOW_MINUTES</td><td class="val">30</td><td class="val">—</td><td class="val">—</td><td>48</td><td>How long the user has to take the pill (REAL only; TEST/DEMO use <code>INTAKE_WINDOW_SECONDS</code> directly).</td></tr>
+          <tr><td class="mode-name">INTAKE_WINDOW_SECONDS</td><td class="val">1800</td><td class="val">120</td><td class="val">60</td><td>49/54/59</td><td>Intake window in seconds (REAL derives it from the minutes value).</td></tr>
+          <tr><td class="mode-name">BOX_OPEN_GRACE_MS</td><td class="val">15000</td><td class="val">5000</td><td class="val">5000</td><td>50/55/60</td><td>Wait before flagging a box left open.</td></tr>
+          <tr><td class="mode-name">CLIP_ESCALATE_AFTER_SEC</td><td class="val">300</td><td class="val">20</td><td class="val">5</td><td>51/56/61</td><td>Seconds unheeded before the alert escalates to the urgent pattern.</td></tr>
+          <tr><td class="mode-name">CLOSED_CONFIRM_MS</td><td class="val">30000</td><td class="val">5000</td><td class="val">5000</td><td>52/57/62</td><td>Box must stay closed this long before it counts as "closed" again.</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section id="clip-alarm">
+      <h2>Clip — alarm &amp; audio</h2>
+      <p><a class="file-link" href="../../lib/clip_alarm/clip_alarm.cpp" target="_blank">lib/clip_alarm/clip_alarm.cpp</a> — the pure alert-output driver (RGB LED + passive buzzer, two-tone siren / escalate / remind-chirp).</p>
+      <table class="params">
+        <thead><tr><th>Name</th><th>Value</th><th>Line</th><th>Description</th></tr></thead>
+        <tbody>
+          <tr><td class="name">SIREN_HIGH_HZ</td><td class="val">950.0</td><td>6</td><td>High tone of the two-tone siren.</td></tr>
+          <tr><td class="name">SIREN_LOW_HZ</td><td class="val">650.0</td><td>7</td><td>Low tone of the two-tone siren.</td></tr>
+          <tr><td class="name">SIREN_HALF_MS</td><td class="val">400</td><td>8</td><td>Switch tone every 400 ms (siren pattern).</td></tr>
+          <tr><td class="name">URGENT_HALF_MS</td><td class="val">150</td><td>9</td><td>Faster tone switch (escalate pattern).</td></tr>
+          <tr><td class="name">CHIRP_ON_MS</td><td class="val">150</td><td>10</td><td>Reminder chirp: short beep length.</td></tr>
+          <tr><td class="name">CHIRP_OFF_MS</td><td class="val">1500</td><td>11</td><td>Reminder chirp: mostly-quiet gap between beeps.</td></tr>
+          <tr><td class="name">LED_BLINK_MS</td><td class="val">250</td><td>12</td><td>LED on/off period for the siren + escalate blink.</td></tr>
+          <tr><td class="name">LEDC_CHANNEL</td><td class="val">0</td><td>13</td><td>LEDC PWM channel used for the buzzer.</td></tr>
+          <tr><td class="name">LEDC_RESOLUTION_BITS</td><td class="val">8</td><td>14</td><td>LEDC duty resolution in bits.</td></tr>
+          <tr><td class="name">LED_ON</td><td class="val">HIGH</td><td>19</td><td>LED active level. Swap with <code>LED_OFF</code> for a common-anode RGB LED.</td></tr>
+          <tr><td class="name">LED_OFF</td><td class="val">LOW</td><td>20</td><td>LED inactive level. Swap with <code>LED_ON</code> for a common-anode RGB LED.</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section id="clip-comms">
+      <h2>Clip — scan &amp; registration</h2>
+      <p><a class="file-link" href="../../lib/clip_comms/clip_comms.cpp" target="_blank">lib/clip_comms/clip_comms.cpp</a> — channel scan, HELLO/register, and battery reporting.</p>
+      <table class="params">
+        <thead><tr><th>Name</th><th>Value</th><th>Line</th><th>Description</th></tr></thead>
+        <tbody>
+          <tr><td class="name">CLIP_SCAN_START_CHANNEL</td><td class="val">1</td><td>16</td><td>First WiFi channel the clip scans for the hub's beacon.</td></tr>
+          <tr><td class="name">CLIP_SCAN_END_CHANNEL</td><td class="val">13</td><td>17</td><td>Last WiFi channel scanned.</td></tr>
+          <tr><td class="name">CLIP_SCAN_DWELL_MS</td><td class="val">600</td><td>18</td><td>Time listening on each channel — must be longer than the hub's beacon interval to reliably catch it.</td></tr>
+          <tr><td class="name">CLIP_ACK_WAIT_MS</td><td class="val">1000</td><td>19</td><td>Per-attempt wait for the hub's ACK.</td></tr>
+          <tr><td class="name">CLIP_ANNOUNCE_INTERVAL_MS</td><td class="val">10000</td><td>20</td><td>Re-announce HELLO while unassigned (keeps the hub from pruning the clip).</td></tr>
+          <tr><td class="name">CLIP_BATTERY_LOW_MV</td><td class="val">3300</td><td>706</td><td>Low-battery threshold for the clip's red LED (matches the hub's <code>BATTERY_LOW_MV</code>).</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section id="hub-network">
+      <h2>Hub — network, time &amp; server</h2>
+      <p><a class="file-link" href="../../src/Hub/main.cpp" target="_blank">src/Hub/main.cpp</a> — timezone, server URL, and the demo switch.</p>
+      <table class="params">
+        <thead><tr><th>Name</th><th>Value</th><th>Line</th><th>Description</th></tr></thead>
+        <tbody>
+          <tr><td class="name">TZ_GMT_OFFSET_SEC</td><td class="val">3600</td><td>13</td><td>UTC offset in seconds, e.g. +3600 = UTC+1 (CET).</td></tr>
+          <tr><td class="name">TZ_DST_OFFSET_SEC</td><td class="val">3600</td><td>14</td><td>Daylight-saving offset in seconds; <code>0</code> if unused.</td></tr>
+          <tr><td class="name">HUB_SERVER_URL</td><td class="val">http://192.168.2.1:8000</td><td>17</td><td>Server the hub forwards adherence events to. Set to your PC's LAN IP.</td></tr>
+          <tr><td class="name">DEMO</td><td class="val">1</td><td>24</td><td><code>0</code> = forward real <code>MSG_TAKEN</code> events to the server over HTTP; <code>1</code> = no server, log over serial only.</td></tr>
+        </tbody>
+      </table>
+
+      <h3>Connection timeouts</h3>
+      <p>Passed as literals to <code>hub_comms_begin(...)</code> at <a class="file-link" href="../../src/Hub/main.cpp" target="_blank">src/Hub/main.cpp:849</a> (not a named macro).</p>
+      <table class="params">
+        <thead><tr><th>Argument</th><th>Value</th><th>Line</th><th>Description</th></tr></thead>
+        <tbody>
+          <tr><td class="name">wifi_timeout_ms</td><td class="val">15000</td><td>849</td><td>How long to block for the WiFi link at boot.</td></tr>
+          <tr><td class="name">ntp_timeout_ms</td><td class="val">10000</td><td>849</td><td>How long to block for the first NTP time sync.</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section id="hub-ui">
+      <h2>Hub — LCD, buttons &amp; names</h2>
+      <p><a class="file-link" href="../../src/Hub/main.cpp" target="_blank">src/Hub/main.cpp</a> — 16×2 HD44780 LCD (4-bit mode), three navigation buttons, and the pill-name length limit.</p>
+      <table class="params">
+        <thead><tr><th>Name</th><th>Value</th><th>Line</th><th>Description</th></tr></thead>
+        <tbody>
+          <tr><td class="name">LCD_RS</td><td class="val">23</td><td>47</td><td>LCD register-select pin.</td></tr>
+          <tr><td class="name">LCD_EN</td><td class="val">22</td><td>48</td><td>LCD enable pin.</td></tr>
+          <tr><td class="name">LCD_D4</td><td class="val">21</td><td>49</td><td>LCD data line 4.</td></tr>
+          <tr><td class="name">LCD_D5</td><td class="val">19</td><td>50</td><td>LCD data line 5.</td></tr>
+          <tr><td class="name">LCD_D6</td><td class="val">18</td><td>51</td><td>LCD data line 6.</td></tr>
+          <tr><td class="name">LCD_D7</td><td class="val">4</td><td>52</td><td>LCD data line 7.</td></tr>
+          <tr><td class="name">LCD_COLS</td><td class="val">16</td><td>54</td><td>LCD column count.</td></tr>
+          <tr><td class="name">LCD_ROWS</td><td class="val">2</td><td>55</td><td>LCD row count.</td></tr>
+          <tr><td class="name">VIEW_1 … VIEW_5</td><td class="val">"List of pills" …</td><td>57–61</td><td>Menu item titles: List of pills / Add a pill / Refill a pill / Remove a pill / Daily schedule.</td></tr>
+          <tr><td class="name">BUTTON_UP</td><td class="val">13</td><td>64</td><td>Previous view / go back (active-low, internal pull-up).</td></tr>
+          <tr><td class="name">BUTTON_DOWN</td><td class="val">14</td><td>65</td><td>Next view.</td></tr>
+          <tr><td class="name">BUTTON_SELECT</td><td class="val">12</td><td>66</td><td>Enter the highlighted view / confirm.</td></tr>
+          <tr><td class="name">MAX_NAME_LEN</td><td class="val">16</td><td>69</td><td>Max pill nickname length (chars).</td></tr>
+          <tr><td class="name">BATTERY_LOW_MV</td><td class="val">3300</td><td>74</td><td>Clip battery voltage below which the hub shows a low-battery warning on the LCD.</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section id="hub-comms">
+      <h2>Hub — discovery &amp; comms</h2>
+      <p><a class="file-link" href="../../lib/hub_comms/hub_comms.cpp" target="_blank">lib/hub_comms/hub_comms.cpp</a> — beacon cadence, node staleness, WiFi retry, and the in-memory/on-flash queues.</p>
+      <table class="params">
+        <thead><tr><th>Name</th><th>Value</th><th>Line</th><th>Description</th></tr></thead>
+        <tbody>
+          <tr><td class="name">HUB_TICK_INTERVAL_MS</td><td class="val">100</td><td>16</td><td>Min gap between housekeeping runs.</td></tr>
+          <tr><td class="name">HUB_BEACON_INTERVAL_MS</td><td class="val">250</td><td>17</td><td>How often the hub beacons. Keep it shorter than the clip's <code>CLIP_SCAN_DWELL_MS</code>.</td></tr>
+          <tr><td class="name">HUB_STALE_NODE_MS</td><td class="val">30000</td><td>20</td><td>Unassigned node not heard from for this long is considered gone and pruned.</td></tr>
+          <tr><td class="name">HUB_WIFI_RETRY_INTERVAL_MS</td><td class="val">10000</td><td>21</td><td>How often to retry a dropped WiFi connection.</td></tr>
+          <tr><td class="name">HUB_ESPNOW_FALLBACK_CHANNEL</td><td class="val">1</td><td>22</td><td>ESP-NOW channel used before the WiFi channel is known.</td></tr>
+          <tr><td class="name">NTP_SERVERS</td><td class="val">pool.ntp.org, …</td><td>24</td><td>NTP server list (3 hosts) tried in order for time sync.</td></tr>
+          <tr><td class="name">HUB_EVENT_QUEUE_SIZE</td><td class="val">8</td><td>42</td><td>Inbound adherence/battery event queue depth.</td></tr>
+          <tr><td class="name">HUB_ADHERENCE_LOG_MAX</td><td class="val">128</td><td>59</td><td>Persistent adherence ring-log capacity (entries).</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section id="shared">
+      <h2>Shared — protocol limits</h2>
+      <p><a class="file-link" href="../../lib/protocol/protocol.h" target="_blank">lib/protocol/protocol.h</a> — the wire schedule model shared by Hub and Clip. Change these in lockstep on both devices, or the packed structs won't round-trip.</p>
+      <table class="params">
+        <thead><tr><th>Name</th><th>Value</th><th>Line</th><th>Description</th></tr></thead>
+        <tbody>
+          <tr><td class="name">MAX_INTAKES_PER_DAY</td><td class="val">4</td><td>17</td><td>Max pill intakes per day (the daily schedule's <code>hours[]</code>/<code>minutes[]</code> array length).</td></tr>
+          <tr><td class="name">DAYS_PER_WEEK</td><td class="val">7</td><td>18</td><td>Days in a <code>week_schedule</code> (index 0 = Monday … 6 = Sunday).</td></tr>
+          <tr><td class="name">PROTOCOL_VERSION</td><td class="val">1</td><td>62</td><td>Wire protocol version, checked on BEACON/HELLO receive. Bump and reflash both devices together on a protocol change.</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section id="node-limit">
+      <h2>Shared — clip/node limit</h2>
+      <p><a class="file-link" href="../../lib/node_management/node_management.h" target="_blank">lib/node_management/node_management.h</a> — how many clips the hub can track.</p>
+      <table class="params">
+        <thead><tr><th>Name</th><th>Value</th><th>Line</th><th>Description</th></tr></thead>
+        <tbody>
+          <tr><td class="name">MAX_NODES</td><td class="val">4</td><td>12</td><td>Max clips (nodes) the hub tracks. A slot's 1-based index is the node id sent to a clip. Raising it also widens the per-node battery/de-dup arrays that are sized <code>MAX_NODES + 1</code>.</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section id="delivery">
+      <h2>Shared — delivery buffers</h2>
+
+      <h3>Reliable outbound delivery</h3>
+      <p><a class="file-link" href="../../lib/reliable_tx/reliable_tx.h" target="_blank">lib/reliable_tx/reliable_tx.h</a> + <a class="file-link" href="../../lib/reliable_tx/reliable_tx.cpp" target="_blank">lib/reliable_tx/reliable_tx.cpp</a> — send-with-retry-until-ACK.</p>
+      <table class="params">
+        <thead><tr><th>Name</th><th>Value</th><th>Line</th><th>Description</th></tr></thead>
+        <tbody>
+          <tr><td class="name">RELIABLE_MAX_PAYLOAD</td><td class="val">sizeof(assign_msg)</td><td>h:32</td><td>Largest reliably-delivered message (the assign message).</td></tr>
+          <tr><td class="name">RELIABLE_QUEUE_SIZE</td><td class="val">8</td><td>h:35</td><td>Reliable outbound queue depth (guarded by <code>#ifndef</code>).</td></tr>
+          <tr><td class="name">RELIABLE_TX_MAGIC</td><td class="val">0x52545821</td><td>h:40</td><td>Marks a queue as valid (vs. a zeroed cold boot). Internal sentinel.</td></tr>
+          <tr><td class="name">base_retry_ms</td><td class="val">1000</td><td>cpp:43</td><td>Backoff start (1 s); doubles per attempt.</td></tr>
+          <tr><td class="name">max_retry_ms</td><td class="val">30000</td><td>cpp:44</td><td>Backoff cap (30 s) — retries forever at this cap until ACKed.</td></tr>
+        </tbody>
+      </table>
+
+      <h3>Inbound ring buffer</h3>
+      <p><a class="file-link" href="../../lib/comms_ring/comms_ring.h" target="_blank">lib/comms_ring/comms_ring.h</a> — SPSC ring for inbound ESP-NOW frames.</p>
+      <table class="params">
+        <thead><tr><th>Name</th><th>Value</th><th>Line</th><th>Description</th></tr></thead>
+        <tbody>
+          <tr><td class="name">COMMS_RING_MAX_PAYLOAD</td><td class="val">sizeof(assign_msg)</td><td>22</td><td>Largest wire message, so every frame fits a slot.</td></tr>
+          <tr><td class="name">COMMS_RING_SIZE</td><td class="val">8</td><td>26</td><td>Slots per ring (guarded by <code>#ifndef</code>).</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section id="view-limit">
+      <h2>Hub — menu view list</h2>
+      <p><a class="file-link" href="../../lib/view_management/view_management.h" target="_blank">lib/view_management/view_management.h</a> — the menu view list bound.</p>
+      <table class="params">
+        <thead><tr><th>Name</th><th>Value</th><th>Line</th><th>Description</th></tr></thead>
+        <tbody>
+          <tr><td class="name">MAX_ROWS</td><td class="val">20</td><td>4</td><td>Max menu view rows the Hub flattens its <code>Menu</code> list into for navigation.</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section id="bench">
+      <h2>Appendix — box-sensor bench</h2>
+      <p><a class="file-link" href="../../src/BenchIR/main.cpp" target="_blank">src/BenchIR/main.cpp</a> — the standalone reflective-IR bench (env <code>bench-ir</code>). Included for completeness; the main system is Hub + Clip.</p>
+      <table class="params">
+        <thead><tr><th>Name</th><th>Value</th><th>Line</th><th>Description</th></tr></thead>
+        <tbody>
+          <tr><td class="name">SENSOR_PIN</td><td class="val">0</td><td>53</td><td>IR receiver input (ADC1_CH0).</td></tr>
+          <tr><td class="name">LED_RED_PIN</td><td class="val">5</td><td>54</td><td>Bench RGB red (open indicator).</td></tr>
+          <tr><td class="name">LED_GREEN_PIN</td><td class="val">6</td><td>55</td><td>Bench RGB green (closed indicator).</td></tr>
+          <tr><td class="name">LED_BLUE_PIN</td><td class="val">1</td><td>56</td><td>Bench RGB blue.</td></tr>
+          <tr><td class="name">ALARM_BUZZER_PIN</td><td class="val">7</td><td>57</td><td>Documented, not driven by the bench.</td></tr>
+          <tr><td class="name">OPEN_THRESHOLD</td><td class="val">1500</td><td>66</td><td>Initial open/closed threshold; adjustable at runtime with <code>t=&lt;n&gt;</code>.</td></tr>
+          <tr><td class="name">SAMPLE_INTERVAL_MS</td><td class="val">100</td><td>67</td><td>One sample every 100 ms.</td></tr>
+          <tr><td class="name">WINDOW_SIZE</td><td class="val">64</td><td>68</td><td>Rolling-stats window (samples).</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <p class="muted" style="margin-top:48px;border-top:1px solid var(--border);padding-top:16px;">
+      Smart Pill Dispenser — device configuration reference. Generated locally; no external assets. Open source files via the relative links in the <strong>File</strong> column.
+    </p>
+  </main>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  /* ---------- theme ---------- */
+  var THEME_KEY = "medclip-config-theme";
+  function getStored() { try { return window.localStorage.getItem(THEME_KEY); } catch (e) { return null; } }
+  function setStored(v) { try { window.localStorage.setItem(THEME_KEY, v); } catch (e) {} }
+  function applyTheme(t) {
+    document.documentElement.setAttribute("data-theme", t);
+    var btn = document.getElementById("theme-btn");
+    if (btn) btn.textContent = (t === "dark") ? "Light" : "Dark";
+  }
+  var pref = null;
+  try { pref = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"; } catch (e) {}
+  var initial = getStored() || pref || "light";
+  applyTheme(initial);
+  document.getElementById("theme-btn").addEventListener("click", function () {
+    var cur = document.documentElement.getAttribute("data-theme");
+    var next = cur === "dark" ? "light" : "dark";
+    applyTheme(next); setStored(next);
+  });
+
+  /* ---------- mobile sidebar ---------- */
+  var menuBtn = document.getElementById("menu-btn");
+  var sidebar = document.getElementById("sidebar");
+  if (menuBtn) menuBtn.addEventListener("click", function () {
+    sidebar.classList.toggle("open");
+  });
+  // close the drawer after choosing a link on mobile
+  sidebar.addEventListener("click", function (e) {
+    if (e.target.tagName === "A") sidebar.classList.remove("open");
+  });
+
+  /* ---------- copy buttons ---------- */
+  document.querySelectorAll(".copy-btn").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var code = btn.parentElement.querySelector("code").innerText;
+      var done = function () {
+        var old = btn.textContent; btn.textContent = "Copied"; btn.classList.add("done");
+        setTimeout(function () { btn.textContent = old; btn.classList.remove("done"); }, 1400);
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(code).then(done, function () { fallbackCopy(code, done); });
+      } else {
+        fallbackCopy(code, done);
+      }
+    });
+  });
+  function fallbackCopy(text, done) {
+    var ta = document.createElement("textarea");
+    ta.value = text; ta.style.position = "fixed"; ta.style.left = "-9999px";
+    document.body.appendChild(ta); ta.focus(); ta.select();
+    try { document.execCommand("copy"); done(); } catch (e) {}
+    document.body.removeChild(ta);
+  }
+
+  /* ---------- active section highlight ---------- */
+  var links = Array.prototype.slice.call(sidebar.querySelectorAll("a[href^='#']"));
+  var sections = links.map(function (a) { return document.querySelector(a.getAttribute("href")); })
+                     .filter(Boolean);
+  function setActive(id) {
+    links.forEach(function (a) {
+      a.classList.toggle("active", a.getAttribute("href") === "#" + id);
+    });
+  }
+  if ("IntersectionObserver" in window) {
+    var io = new IntersectionObserver(function (entries) {
+      entries.forEach(function (en) {
+        if (en.isIntersecting) setActive(en.target.id);
+      });
+    }, { rootMargin: "-20% 0px -70% 0px", threshold: 0 });
+    sections.forEach(function (s) { io.observe(s); });
+  } else {
+    window.addEventListener("scroll", function () {
+      var cur = sections[0] && sections[0].id;
+      sections.forEach(function (s) {
+        if (s.getBoundingClientRect().top <= 120) cur = s.id;
+      });
+      setActive(cur);
+    });
+  }
+
+  /* ---------- live search ---------- */
+  var search = document.getElementById("search");
+  var sectionEls = Array.prototype.slice.call(document.querySelectorAll(".content section"));
+  search.addEventListener("input", function () {
+    var q = search.value.trim().toLowerCase();
+    var anyVisible = false;
+
+    sectionEls.forEach(function (sec) {
+      // The section's own heading + any parameter rows inside it.
+      var rows = Array.prototype.slice.call(sec.querySelectorAll("table.params tbody tr"));
+      var matchText = q.length > 0 &&
+        (sec.textContent.toLowerCase().indexOf(q) !== -1);
+
+      var visibleRows = 0;
+      rows.forEach(function (row) {
+        var hit = q.length === 0 || row.textContent.toLowerCase().indexOf(q) !== -1;
+        row.style.display = hit ? "" : "none";
+        if (hit) visibleRows++;
+      });
+
+      // Hide the table headers when no rows match within this section.
+      sec.querySelectorAll("table.params").forEach(function (t) {
+        var tb = t.querySelector("tbody");
+        var bodyVisible = tb && Array.prototype.slice.call(tb.querySelectorAll("tr")).some(function (r) {
+          return r.style.display !== "none";
+        });
+        var head = t.querySelector("thead");
+        if (head) head.style.display = (q.length === 0 || bodyVisible) ? "" : "none";
+      });
+
+      // A section is "relevant" if its heading matches, or it contains a visible row.
+      var relevant = q.length === 0 || matchText || visibleRows > 0;
+      sec.style.display = relevant ? "" : "none";
+      if (relevant) anyVisible = true;
+    });
+
+    // Sidebar items follow section visibility.
+    links.forEach(function (a) {
+      var sec = document.querySelector(a.getAttribute("href"));
+      if (!sec) return;
+      var show = q.length === 0 || sec.style.display !== "none";
+      a.style.display = show ? "" : "none";
+    });
+
+    // Toggle a small "no results" hint when everything is filtered out.
+    var hint = document.getElementById("no-results");
+    if (!anyVisible && q.length > 0) {
+      if (!hint) {
+        hint = document.createElement("p");
+        hint.id = "no-results";
+        hint.className = "muted";
+        hint.textContent = "No matching parameters.";
+        document.getElementById("content").appendChild(hint);
+      }
+    } else if (hint) {
+      hint.remove();
+    }
+  });
+})();
+</script>
+</body>
+</html>
